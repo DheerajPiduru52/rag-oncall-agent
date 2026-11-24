@@ -1,0 +1,47 @@
+id = "html-08-duckdb-partial-next-data"
+category = "html_structure_change"
+action = "fix"
+summary = '''Partial rollout: 12 of 20 DuckDB pages moved to a __NEXT_DATA__ JSON island; the rest are unchanged.'''
+
+[[mutation]]
+op = "html"
+source = "duckdb"
+pages = 12
+transform = "json_island"
+
+[[reference_fix]]
+path = "src/oncall/pipeline/silver.py"
+old = '''def run(ctx: RunContext, config: Config, store: Store) -> dict[str, Any]:'''
+new = '''
+def unwrap_next_data(html: bytes) -> bytes:
+    """Pages now ship their content in a Next.js-style __NEXT_DATA__ JSON island."""
+    import lxml.html
+
+    try:
+        doc = lxml.html.fromstring(html)
+    except Exception:
+        return html
+    found = doc.xpath('//script[@id="__NEXT_DATA__"]')
+    if not found:
+        return html
+    inner = json.loads(found[0].text_content())["props"]["pageProps"]["html"]
+    return f"<html><body>{inner}</body></html>".encode("utf-8")
+
+def run(ctx: RunContext, config: Config, store: Store) -> dict[str, Any]:'''
+
+[[reference_fix]]
+path = "src/oncall/pipeline/silver.py"
+old = '''            text, title = extract(Path(page["raw_path"]).read_bytes(), page["url"],'''
+new = '''            text, title = extract(unwrap_next_data(Path(page["raw_path"]).read_bytes()), page["url"],'''
+
+[expect_broken]
+status = "failed"
+failed_step = "checks"
+error_code = "health_check_failed"
+failing_checks = ["extraction_yield[duckdb]"]
+
+[verify]
+[[verify.expect]]
+metric = "checks.measurements.per_source.duckdb.extraction_yield"
+op = ">="
+value = 0.95

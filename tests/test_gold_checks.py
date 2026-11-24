@@ -19,7 +19,7 @@ from oncall.pipeline.embed import HashEmbedder, SentenceTransformerEmbedder
 from oncall.pipeline.runner import run_pipeline
 from tests.test_pipeline_run import step
 
-RETRIEVAL = {"retrieval_hit_rate", "retrieval_mrr"}
+RETRIEVAL = {"retrieval_hits", "retrieval_mrr"}
 EMPTY_PAGE = b"<html><head><title>x</title></head><body><div class='app'></div></body></html>"
 
 
@@ -64,9 +64,10 @@ def test_thresholds_come_from_a_recorded_baseline_run():
 def test_golden_queries_each_target_one_configured_page():
     queries = health.golden_queries(REPO_ROOT)
     urls = {u for s in load_config().sources for u in s.urls()}
-    assert len(queries) == 20
-    assert len({q["id"] for q in queries}) == 20
-    assert len({q["expected_url"] for q in queries}) == 20
+    assert len(queries) == 30
+    assert sum(q["set"] == "standard" for q in queries) == 20 and sum(q["set"] == "hard" for q in queries) == 10
+    assert len({q["id"] for q in queries}) == 30
+    assert len({q["expected_url"] for q in queries}) == 30
     assert all(q["expected_url"] in urls for q in queries)
 
 
@@ -110,7 +111,7 @@ def test_check_results_are_stored_in_duckdb(tmp_path):
     con = duckdb.connect(str(tmp_path / "data" / "pipeline.duckdb"))
     rows = con.execute('select "check", scope, passed from check_results where run_id = ?', ["stored"]).fetchall()
     con.close()
-    assert ("extraction_yield", "trafilatura", True) in rows and len(rows) == 16
+    assert ("extraction_yield", "trafilatura", True) in rows and len(rows) == 18  # 6 per-source + 8 global + 2 sets x (hits, MRR)
 
 
 # ------------------------------------------------------------ gold failures
@@ -152,18 +153,22 @@ def test_evaluate_boundaries():
     t = {"thresholds": baseline.derive({
         "per_source": {"a": {"fetch_ratio": 1.0, "extraction_yield": 1.0}},
         "chars_total": 1000, "chunks": 100, "chunk_chars_min": 10, "chunk_chars_median": 500,
-        "chunk_chars_max": 1000, "retrieval": {"hit_rate": 1.0, "mrr": 1.0}})}
+        "chunk_chars_max": 1000,
+        "retrieval": {"standard": {"hits": 20, "queries": 20, "mrr": 1.0},
+                      "hard": {"hits": 5, "queries": 10, "mrr": 0.4}}})}
     m = {"per_source": {"a": {"fetch_ratio": 0.9, "extraction_yield": 0.89}},
          "chars_total": 750, "chunks": 125, "chunk_chars_min": 1, "chunk_chars_median": 250,
-         "chunk_chars_max": 1250, "retrieval": {"hit_rate": 0.85, "mrr": 0.84}}
+         "chunk_chars_max": 1250,
+         "retrieval": {"standard": {"hits": 19, "mrr": 0.95}, "hard": {"hits": 3, "mrr": 0.4}}}
     results = {(r["check"], r["scope"], r["op"]): r["passed"] for r in health.evaluate(m, t)}
     assert results[("fetch_ratio", "a", ">=")] is True          # exactly at the floor passes
     assert results[("extraction_yield", "a", ">=")] is False    # just below fails
     assert results[("chars_total", "all", ">=")] is True
     assert results[("chunks", "all", "<=")] is True
     assert results[("chunk_chars_max", "all", "<=")] is True
-    assert results[("retrieval_hit_rate", "all", ">=")] is True
-    assert results[("retrieval_mrr", "all", ">=")] is False
+    assert results[("retrieval_hits", "standard", ">=")] is True   # 19 = 20 - 1, the fixture margin
+    assert results[("retrieval_mrr", "standard", ">=")] is True    # 0.95 = 1.0 - 1/20
+    assert results[("retrieval_hits", "hard", ">=")] is False      # 3 < 5 - 1
 
 
 def test_baseline_refuses_a_run_with_a_failed_step(tmp_path):

@@ -158,6 +158,7 @@ class FixtureFetcher:
             return FetchResult(url, None, 404, b"", 1, error="HTTP 404 (not in fixture manifest)")
         status = page.get("simulate_status", 200)
         if status != 200:
-            return FetchResult(url, None, status, b"", 1, error=page.get("simulate_error", f"HTTP {status}"))
+            return FetchResult(url, None, status or None, b"", 1,  # 0 = no HTTP response at all
+                               error=page.get("simulate_error", f"HTTP {status}"))
         body = (self.corpus_dir / page["path"]).read_bytes()
         return FetchResult(url, page.get("final_url") or url, 200, body, 1)

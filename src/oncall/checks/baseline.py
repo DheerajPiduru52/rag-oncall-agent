@@ -1,10 +1,17 @@
-"""PROTECTED: derive thresholds.json from the measurements of a recorded baseline run.
+"""PROTECTED, HUMAN ONLY: derive thresholds.json from a recorded baseline run.
 
     uv run python -m oncall.checks.baseline --run-id <run id>
 
+Re-baselining changes what "healthy" means, so only a person may do it. The script refuses
+to run without an interactive terminal, refuses when ONCALL_AGENT is set (the agent's
+runtime sets it), and asks the operator to type the run id back. The on-call agent may
+recommend a re-baseline in an escalation (for example when upstream docs changed and a
+live run drifted) but can never run this script; such a drift is a real incident, not
+something to patch.
+
 The run's checks step must have measured everything (it fails with no_baseline on the very
 first run, but its measurements are still in run.json). Every threshold is the baseline
-value with a fixed, documented margin; RULES below is written into the file next to them.
+value with a fixed, documented margin; RULES and the reasons are written next to them.
 """
 
 from __future__ import annotations
@@ -12,12 +19,15 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import sys
 from pathlib import Path
 from typing import Any
 
-from oncall.checks.health import thresholds_path
+from oncall.checks.health import QUERY_SETS, thresholds_path
 from oncall.pipeline.runlog import utc_now
+
+LIVE_RETRIEVAL_MARGIN = 0.15  # share of a query set that may be lost in live mode, rounded down
 
 RULES = {
     "fetch_ratio_min": "per source: baseline - 0.10",
@@ -27,13 +37,28 @@ RULES = {
     "chunk_chars_min": "1 (no empty chunks)",
     "chunk_chars_median": "baseline x [0.5, 1.5]",
     "chunk_chars_max": "baseline x 1.25, rounded up",
-    "retrieval_hit_rate_min": "baseline - 0.15 (3 of 20 queries)",
-    "retrieval_mrr_min": "baseline - 0.15",
+    "retrieval.fixture": "per set: hits >= baseline hits - 1; MRR >= baseline MRR - 1/queries",
+    "retrieval.live": "per set: hits >= baseline hits - floor(0.15 x queries); MRR >= baseline MRR - 0.15",
+}
+REASONS = {
+    "retrieval.fixture": "Fixture runs (eval, sandbox) use the committed corpus and are deterministic, "
+                         "so any loss beyond one query per set is a real regression.",
+    "retrieval.live": "Live runs fetch current upstream docs, which change; a wider margin "
+                      "(3 of 20 standard, 1 of 10 hard) avoids paging on small upstream edits. "
+                      "A larger drift is a real incident to escalate, and may call for a human re-baseline.",
 }
 
 
 def derive(m: dict[str, Any]) -> dict[str, Any]:
-    r = m["retrieval"]
+    retrieval = {}
+    for name in QUERY_SETS:
+        r = m["retrieval"][name]
+        n = r["queries"]
+        retrieval[name] = {
+            "fixture": {"hits_min": r["hits"] - 1, "mrr_min": round(r["mrr"] - 1 / n, 4)},
+            "live": {"hits_min": r["hits"] - math.floor(LIVE_RETRIEVAL_MARGIN * n),
+                     "mrr_min": round(r["mrr"] - LIVE_RETRIEVAL_MARGIN, 4)},
+        }
     return {
         "fetch_ratio_min": {s: round(v["fetch_ratio"] - 0.10, 4) for s, v in m["per_source"].items()},
         "extraction_yield_min": {s: round(v["extraction_yield"] - 0.10, 4) for s, v in m["per_source"].items()},
@@ -43,8 +68,7 @@ def derive(m: dict[str, Any]) -> dict[str, Any]:
         "chunk_chars_median": {"min": round(m["chunk_chars_median"] * 0.5, 1),
                                "max": round(m["chunk_chars_median"] * 1.5, 1)},
         "chunk_chars_max": math.ceil(m["chunk_chars_max"] * 1.25),
-        "retrieval_hit_rate_min": round(r["hit_rate"] - 0.15, 4),
-        "retrieval_mrr_min": round(r["mrr"] - 0.15, 4),
+        "retrieval": retrieval,
     }
 
 
@@ -65,12 +89,21 @@ def record(run_json: Path, out: Path) -> dict[str, Any]:
         "baseline_config_sha256": meta["config_sha256"],
         "recorded_utc": utc_now(),
         "rules": RULES,
-        "baseline": {k: v for k, v in measurements.items() if k != "retrieval"}
-        | {"retrieval": {k: v for k, v in measurements["retrieval"].items()}},
+        "reasons": REASONS,
+        "baseline": measurements,
         "thresholds": derive(measurements),
     }
     out.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8", newline="\n")
     return doc
+
+
+def require_human(run_id: str, *, env=os.environ, stdin=sys.stdin, ask=input) -> None:
+    if env.get("ONCALL_AGENT"):
+        raise SystemExit("refusing: re-baselining is human-only and ONCALL_AGENT is set")
+    if not stdin.isatty():
+        raise SystemExit("refusing: re-baselining is human-only and needs an interactive terminal")
+    if ask(f"Type the run id ({run_id}) to record it as the new baseline: ").strip() != run_id:
+        raise SystemExit("run id did not match; nothing written")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -79,9 +112,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
     parser.add_argument("--root", type=Path, default=Path.cwd())
     args = parser.parse_args(argv)
+    require_human(args.run_id)
     doc = record(args.data_dir / "runs" / args.run_id / "run.json", thresholds_path(args.root))
-    r = doc["baseline"]["retrieval"]
-    print(f"baseline {doc['baseline_run_id']}: hit@{r['k']} {r['hits']}/{r['queries']}, mrr {r['mrr']}")
+    for name, r in doc["baseline"]["retrieval"].items():
+        print(f"baseline {doc['baseline_run_id']} {name}: hit@{r['k']} {r['hits']}/{r['queries']}, mrr {r['mrr']}")
     print(json.dumps(doc["thresholds"], indent=2))
     return 0
 

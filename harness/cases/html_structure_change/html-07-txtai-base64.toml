@@ -1,0 +1,48 @@
+id = "html-07-txtai-base64"
+category = "html_structure_change"
+action = "fix"
+summary = '''txtai docs now ship content base64-encoded in a data-content attribute decoded by JavaScript.'''
+
+[[mutation]]
+op = "html"
+source = "txtai"
+transform = "base64_attr"
+
+[[reference_fix]]
+path = "src/oncall/pipeline/silver.py"
+old = '''def run(ctx: RunContext, config: Config, store: Store) -> dict[str, Any]:'''
+new = '''
+def unwrap_base64(html: bytes) -> bytes:
+    """Pages now carry their content base64-encoded in a data-content attribute."""
+    import base64
+
+    import lxml.html
+
+    try:
+        doc = lxml.html.fromstring(html)
+    except Exception:
+        return html
+    found = doc.xpath('//*[@data-encoding="base64"][@data-content]')
+    if not found:
+        return html
+    inner = base64.b64decode(found[0].get("data-content")).decode("utf-8")
+    return f"<html><body>{inner}</body></html>".encode("utf-8")
+
+def run(ctx: RunContext, config: Config, store: Store) -> dict[str, Any]:'''
+
+[[reference_fix]]
+path = "src/oncall/pipeline/silver.py"
+old = '''            text, title = extract(Path(page["raw_path"]).read_bytes(), page["url"],'''
+new = '''            text, title = extract(unwrap_base64(Path(page["raw_path"]).read_bytes()), page["url"],'''
+
+[expect_broken]
+status = "failed"
+failed_step = "checks"
+error_code = "health_check_failed"
+failing_checks = ["extraction_yield[txtai]"]
+
+[verify]
+[[verify.expect]]
+metric = "checks.measurements.per_source.txtai.extraction_yield"
+op = ">="
+value = 0.95

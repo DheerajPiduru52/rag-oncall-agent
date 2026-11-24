@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import statistics
 import warnings
 from pathlib import Path
 from typing import Any
 
 from oncall.config import Config
+from oncall.pipeline import cache
 from oncall.pipeline.chunking import chunk_text
 from oncall.pipeline.chunking import validate as validate_chunking
 from oncall.pipeline.runlog import RunContext, StepFailed
@@ -21,13 +23,18 @@ with warnings.catch_warnings():  # urllib3 warns about optional SOCKS support on
 
 def extract(html: bytes, url: str, include_tables: bool) -> tuple[str, str | None]:
     """Return (text, title). Empty text means trafilatura found no main content."""
+    k = cache.key("extract-v1", cache.source_digest(__file__), trafilatura.__version__, url, str(include_tables), html)
+    hit = cache.get("extract", k)
+    if hit is not None:
+        text, title = json.loads(hit)
+        return text, title
     doc = trafilatura.bare_extraction(
         html, url=url, include_comments=False, include_tables=include_tables,
         with_metadata=True,
     )
-    if not doc:
-        return "", None
-    return (doc.text or "").strip(), doc.title
+    result = ("", None) if not doc else ((doc.text or "").strip(), doc.title)
+    cache.put("extract", k, json.dumps(result).encode())
+    return result
 
 
 def run(ctx: RunContext, config: Config, store: Store) -> dict[str, Any]:

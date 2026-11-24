@@ -9,6 +9,8 @@ from typing import Protocol
 
 import numpy as np
 
+from oncall.pipeline import cache
+
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")  # harmless on Windows without symlinks
 
 
@@ -29,13 +31,29 @@ class SentenceTransformerEmbedder:
         self.normalize = normalize
 
     def _model(self):
-        if self.name not in self._cache:
+        slot = (self.name, os.environ.get("HF_HOME", ""), os.environ.get("HF_HUB_OFFLINE", ""))
+        if slot not in self._cache:
             from sentence_transformers import SentenceTransformer  # slow import, only when needed
 
-            self._cache[self.name] = SentenceTransformer(self.name, device="cpu")
-        return self._cache[self.name]
+            self._cache[slot] = SentenceTransformer(self.name, device="cpu")
+        return self._cache[slot]
 
     def encode(self, texts: list[str]) -> np.ndarray:
+        if not cache.enabled():
+            return self._encode(texts)
+        code = cache.source_digest(__file__)  # any edit to this module invalidates its cached vectors
+        keys = [cache.key("embed-v1", code, self.name, str(self.normalize), t) for t in texts]
+        found = {i: cache.get("embed", k) for i, k in enumerate(keys)}
+        missing = [i for i, v in found.items() if v is None]
+        if missing:
+            # The model is loaded only for cache misses, so an outage still surfaces on new inputs.
+            fresh = self._encode([texts[i] for i in missing])
+            for i, vec in zip(missing, fresh, strict=True):
+                found[i] = vec.astype(np.float32).tobytes()
+                cache.put("embed", keys[i], found[i])
+        return np.stack([np.frombuffer(found[i], dtype=np.float32) for i in range(len(texts))])
+
+    def _encode(self, texts: list[str]) -> np.ndarray:
         vectors = self._model().encode(texts, batch_size=self.batch_size, normalize_embeddings=self.normalize,
                                        convert_to_numpy=True, show_progress_bar=False)
         return np.asarray(vectors, dtype=np.float32)

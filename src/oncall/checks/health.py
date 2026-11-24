@@ -4,6 +4,9 @@ measure() turns a finished run into numbers; evaluate() compares them with the t
 in thresholds.json, which baseline.py derives from a recorded baseline run. The checks
 fail the run when extraction yield, chunk counts or sizes, or retrieval quality fall
 outside those thresholds, even if every earlier step reported success.
+
+Retrieval thresholds depend on the run mode: fixture runs are deterministic, so they allow
+a drop of one query per set; live runs allow the wider margin recorded in thresholds.json.
 """
 
 from __future__ import annotations
@@ -21,10 +24,15 @@ from oncall.pipeline.runlog import RunContext, StepFailed
 from oncall.pipeline.store import Store
 
 CHECKS_DIR = Path("src") / "oncall" / "checks"
+QUERY_SETS = ("standard", "hard")
+
+
+def load_golden(root: Path) -> dict[str, Any]:
+    return tomllib.loads((root / CHECKS_DIR / "golden_queries.toml").read_text(encoding="utf-8"))
 
 
 def golden_queries(root: Path) -> list[dict[str, str]]:
-    return tomllib.loads((root / CHECKS_DIR / "golden_queries.toml").read_text(encoding="utf-8"))["queries"]
+    return [q | {"set": q.get("set", "standard")} for q in load_golden(root)["queries"]]
 
 
 def thresholds_path(root: Path) -> Path:
@@ -34,9 +42,10 @@ def thresholds_path(root: Path) -> Path:
 # ------------------------------------------------------------ measurement
 
 
-def retrieval_scores(queries: list[dict[str, str]], embedder: Embedder, data_dir: Path, run_id: str,
-                     k: int, depth: int = 10) -> dict[str, Any]:
-    vectors = embedder.encode([q["query"] for q in queries])
+def score_queries(queries: list[dict[str, str]], embedder: Embedder, data_dir: Path, run_id: str,
+                  k: int, depth: int) -> dict[str, Any]:
+    """Hit@k and MRR@depth for one query set against a run's LanceDB table."""
+    vectors = embedder.encode([q["query"] for q in queries]) if queries else []
     per_query = []
     for q, vec in zip(queries, vectors, strict=True):
         urls = [r["url"] for r in gold.search(data_dir, run_id, vec, depth)]
@@ -44,12 +53,10 @@ def retrieval_scores(queries: list[dict[str, str]], embedder: Embedder, data_dir
         per_query.append({"id": q["id"], "source": q["source"], "rank": rank,
                           "hit": rank is not None and rank <= k, "top_url": urls[0] if urls else None})
     n = len(per_query)
+    hits = sum(p["hit"] for p in per_query)
     return {
-        "k": k,
-        "depth": depth,
-        "queries": n,
-        "hits": sum(p["hit"] for p in per_query),
-        "hit_rate": round(sum(p["hit"] for p in per_query) / n, 4) if n else None,
+        "k": k, "depth": depth, "queries": n, "hits": hits,
+        "hit_rate": round(hits / n, 4) if n else None,
         "mrr": round(sum(1 / p["rank"] for p in per_query if p["rank"]) / n, 4) if n else None,
         "per_query": per_query,
     }
@@ -63,8 +70,7 @@ def measure(ctx: RunContext, config: Config, store: Store, embedder: Embedder, d
     docs = store.query("SELECT source, count(*) FILTER (WHERE chars >= ?) AS good, sum(chars) AS chars "
                        "FROM silver_docs WHERE run_id = ? GROUP BY source",
                        [config.extract.min_doc_chars, run_id])
-    sizes = [r["chars"] for r in store.query(
-        "SELECT chars FROM silver_chunks WHERE run_id = ?", [run_id])]
+    sizes = [r["chars"] for r in store.query("SELECT chars FROM silver_chunks WHERE run_id = ?", [run_id])]
     good = {d["source"]: d["good"] for d in docs}
     per_source = {
         p["source"]: {
@@ -74,6 +80,9 @@ def measure(ctx: RunContext, config: Config, store: Store, embedder: Embedder, d
         }
         for p in pages
     }
+    golden = load_golden(root)
+    settings = golden["settings"]
+    queries = golden_queries(root)
     return {
         "per_source": per_source,
         "chars_total": int(sum(d["chars"] or 0 for d in docs)),
@@ -81,7 +90,11 @@ def measure(ctx: RunContext, config: Config, store: Store, embedder: Embedder, d
         "chunk_chars_min": min(sizes) if sizes else 0,
         "chunk_chars_median": statistics.median(sizes) if sizes else 0,
         "chunk_chars_max": max(sizes) if sizes else 0,
-        "retrieval": retrieval_scores(golden_queries(root), embedder, data_dir, run_id, config.retrieval.top_k),
+        "retrieval": {
+            name: score_queries([q for q in queries if q["set"] == name], embedder, data_dir, run_id,
+                                settings["k"], settings["depth"])
+            for name in QUERY_SETS
+        },
     }
 
 
@@ -93,7 +106,7 @@ def _check(name: str, value: float, op: str, threshold: float, scope: str = "all
     return {"check": name, "scope": scope, "value": value, "op": op, "threshold": threshold, "passed": passed}
 
 
-def evaluate(m: dict[str, Any], t: dict[str, Any]) -> list[dict[str, Any]]:
+def evaluate(m: dict[str, Any], t: dict[str, Any], mode: str = "fixture") -> list[dict[str, Any]]:
     th = t["thresholds"]
     results = []
     # Sources in the baseline but missing from the run score 0 and fail; sources in the run
@@ -112,9 +125,13 @@ def evaluate(m: dict[str, Any], t: dict[str, Any]) -> list[dict[str, Any]]:
         _check("chunk_chars_median", m["chunk_chars_median"], ">=", th["chunk_chars_median"]["min"]),
         _check("chunk_chars_median", m["chunk_chars_median"], "<=", th["chunk_chars_median"]["max"]),
         _check("chunk_chars_max", m["chunk_chars_max"], "<=", th["chunk_chars_max"]),
-        _check("retrieval_hit_rate", m["retrieval"]["hit_rate"] or 0.0, ">=", th["retrieval_hit_rate_min"]),
-        _check("retrieval_mrr", m["retrieval"]["mrr"] or 0.0, ">=", th["retrieval_mrr_min"]),
     ]
+    retrieval_mode = "fixture" if mode != "live" else "live"
+    for name in QUERY_SETS:
+        floors = th["retrieval"][name][retrieval_mode]
+        r = m["retrieval"][name]
+        results.append(_check("retrieval_hits", r["hits"], ">=", floors["hits_min"], name))
+        results.append(_check("retrieval_mrr", r["mrr"] or 0.0, ">=", floors["mrr_min"], name))
     return results
 
 
@@ -126,11 +143,15 @@ def run(ctx: RunContext, config: Config, store: Store, embedder: Embedder, data_
     if not path.exists():
         raise StepFailed(f"no thresholds file at {path}; record a baseline first", code="no_baseline",
                          metrics=metrics)
-    thresholds = json.loads(path.read_text(encoding="utf-8"))
-    results = evaluate(measurements, thresholds)
+    try:
+        thresholds = json.loads(path.read_text(encoding="utf-8"))
+        results = evaluate(measurements, thresholds, ctx.meta["mode"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise StepFailed(f"thresholds file {path} is unreadable or out of date: {type(exc).__name__}: {exc}",
+                         code="thresholds_invalid", metrics=metrics) from exc
     failed = [r for r in results if not r["passed"]]
-    metrics.update({"baseline_run_id": thresholds["baseline_run_id"], "results": results,
-                    "passed": len(results) - len(failed), "failed": len(failed)})
+    metrics.update({"baseline_run_id": thresholds["baseline_run_id"], "threshold_mode": ctx.meta["mode"],
+                    "results": results, "passed": len(results) - len(failed), "failed": len(failed)})
     store.insert("check_results", [{"run_id": ctx.run_id, **r} for r in results])
     for r in failed:
         ctx.warning("check_failed", **r)

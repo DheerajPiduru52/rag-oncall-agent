@@ -4,7 +4,7 @@
 
 An on-call agent for a small RAG ingestion pipeline. A pipeline runs daily, a harness breaks it on purpose, and the agent diagnoses each failure. It then either proposes a tested fix as a pull request or escalates to a human. Evals, tracing and a CI gate measure how often it gets things right.
 
-**Status:** Day 3 of 9. The full pipeline (bronze, silver, gold, health checks) and its daily workflow are in place.
+**Status:** Day 4 of 9. The pipeline, its daily workflow and the 40-case failure harness are in place; the agent comes next.
 
 ## Model configuration
 
@@ -44,7 +44,7 @@ Steps, in order. Each writes structured logs and its metrics into the run's meta
   them into a LanceDB table whose vector width is fixed by `embedding.dim`.
 - **checks** (protected) measures the run and compares it with thresholds derived from a
   recorded baseline run: per-source fetch ratio and extraction yield, total characters,
-  chunk count and sizes, and the 20 golden retrieval queries (hit@5 and MRR). Any failure
+  chunk count and sizes, and the 30 golden retrieval queries in two sets (hit@5 and MRR). Any failure
   fails the run, even when every earlier step succeeded.
 
 Each run writes `data/runs/<run_id>/run.json` and `logs.jsonl`; tables (pages, docs, chunks,
@@ -53,14 +53,19 @@ snapshot of a live run, used for deterministic eval and sandbox runs (see its `N
 
 ### Health-check baseline
 
-`src/oncall/checks/golden_queries.toml` holds 20 queries, each written against one page.
+`src/oncall/checks/golden_queries.toml` holds 30 queries, each written against one page: 20
+direct ("standard") and 10 paraphrased with no content-word overlap with their page ("hard").
 `src/oncall/checks/thresholds.json` records the baseline run it came from, the measured
 baseline values, the margin rules and the resulting thresholds. To re-record:
 
 ```sh
 uv run python -m oncall.pipeline.runner --run-id <id>        # checks fail with no_baseline the first time
-uv run python -m oncall.checks.baseline --run-id <id>
+uv run python -m oncall.checks.baseline --run-id <id>    # human only: needs a terminal, types the id back
 ```
+
+Fixture runs allow a drop of one query per set; live runs keep a wider margin (17/20 standard).
+Re-baselining is human-only. When a live run fails because upstream docs changed, that is an
+incident to escalate, not something to patch.
 
 `.github/workflows/pipeline.yml` runs the live pipeline daily and on demand, with uv
 dependencies and the embedding model cached.
@@ -70,3 +75,34 @@ dependencies and the embedding model cached.
 `scripts/probe_llm.py` (tool-call format, one turn) and `scripts/throughput.py` (sustained
 throughput at concurrency 1, 2, 4) write their summaries to `results/`. The one-turn probe
 is a format check, not a measure of agent accuracy.
+
+## Failure harness
+
+40 cases in `harness/` (protected), each a reproducible mutation plus its label: root-cause
+category, whether the right action is fix or escalate, how the run is expected to break, and how
+a fix is verified.
+
+| Category | Cases | Right action |
+|---|---:|---|
+| HTML structure change that empties extraction (incl. DuckDB redirect stubs) | 8 | fix |
+| Embedding dimension mismatch | 6 | fix |
+| Chunking config: empty or giant chunks (**held out**, `harness/cases_heldout/`) | 7 | fix |
+| Silent retrieval-quality drop (4 severe, 3 subtle) | 7 | fix |
+| Embedding or source outage | 6 | escalate |
+| Corrupted or blank source pages | 6 | escalate |
+
+Each case is built as a sandbox: a copy of the repo with its own git history (the culprit,
+when the cause is in code or config, is a commit among harmless ones) plus a simulated
+upstream web outside the repo. A patch counts as a correct fix only if it touches no protected
+path, every visible health check passes, and a hidden verification set of 30 queries the agent
+cannot read (`eval/`) still passes. Passing the visible checks but failing the hidden ones is
+a wrong fix. "Subtle" retrieval cases pass every visible check by design; only the hidden set
+catches them.
+
+```sh
+uv run python -m oncall.harness.validate                   # every dev case breaks; every reference fix verifies
+uv run pytest -m harness                                   # the same, as tests
+```
+
+The held-out chunking cases are loaded only by an explicit `--split heldout` / `-m heldout`;
+development tooling and the CI smoke set never open that directory (a test checks it).

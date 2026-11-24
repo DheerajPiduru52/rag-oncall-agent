@@ -73,4 +73,4 @@ def search(data_dir: Path, run_id: str, vector: np.ndarray, k: int) -> list[dict
 
     table = lancedb.connect(str(lance_dir(data_dir, run_id))).open_table(TABLE)
     return (table.search(vector.tolist()).distance_type("cosine").limit(k)
-            .select(["chunk_id", "source", "url", "chunk_index"]).to_list())
+            .select(["chunk_id", "source", "url", "chunk_index", "_distance"]).to_list())

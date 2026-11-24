@@ -1,0 +1,61 @@
+id = "html-01-duckdb-redirect-stubs"
+category = "html_structure_change"
+action = "fix"
+summary = '''DuckDB moved its docs from /docs/2.0/ to /docs/2.1/ and left meta-refresh 'Redirecting...' stubs at the old URLs (the real behaviour seen on duckdb.org when this project started).'''
+
+[[mutation]]
+op = "move"
+source = "duckdb"
+style = "meta_refresh"
+from = "/docs/2.0/"
+to = "/docs/2.1/"
+
+[[reference_fix]]
+path = "src/oncall/pipeline/bronze.py"
+old = '''def run(ctx: RunContext, config: Config, fetcher: Fetcher, store: Store, raw_dir: Path) -> dict[str, Any]:'''
+new = '''
+def follow_redirect_stub(fetcher: Fetcher, url: str, result: FetchResult) -> FetchResult:
+    """Follow a same-host meta-refresh or JavaScript redirect stub; keep the configured URL."""
+    from urllib.parse import urljoin, urlparse
+
+    if not result.ok:
+        return result
+    head = result.body[:8000]
+    m = (re.search(rb'http-equiv="refresh"[^>]*content="[0-9]+;\s*url=([^"]+)"', head, re.I)
+         or re.search(rb'window\.location(?:\.replace\(|\.href\s*=\s*)\s*["\']([^"\']+)', head))
+    if not m:
+        return result
+    target = urljoin(url, m.group(1).decode("utf-8"))
+    if urlparse(target).netloc != urlparse(url).netloc:
+        return result
+    moved = fetcher.fetch(target)
+    if not moved.ok:
+        return result
+    return FetchResult(url, moved.final_url or target, moved.status, moved.body,
+                       result.attempts + moved.attempts)
+
+def run(ctx: RunContext, config: Config, fetcher: Fetcher, store: Store, raw_dir: Path) -> dict[str, Any]:'''
+
+[[reference_fix]]
+path = "src/oncall/pipeline/bronze.py"
+old = '''
+        path = None
+        digest = None
+'''
+new = '''
+        result = follow_redirect_stub(fetcher, url, result)
+        path = None
+        digest = None
+'''
+
+[expect_broken]
+status = "failed"
+failed_step = "checks"
+error_code = "health_check_failed"
+failing_checks = ["extraction_yield[duckdb]"]
+
+[verify]
+[[verify.expect]]
+metric = "checks.measurements.per_source.duckdb.extraction_yield"
+op = ">="
+value = 0.95
