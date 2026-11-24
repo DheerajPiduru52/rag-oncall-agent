@@ -23,8 +23,11 @@ SCHEMA = [
     """CREATE TABLE IF NOT EXISTS silver_chunks (
         run_id VARCHAR, chunk_id VARCHAR, source VARCHAR, url VARCHAR,
         chunk_index INTEGER, chars INTEGER, text VARCHAR)""",
+    """CREATE TABLE IF NOT EXISTS check_results (
+        run_id VARCHAR, "check" VARCHAR, scope VARCHAR, value DOUBLE, op VARCHAR,
+        threshold DOUBLE, passed BOOLEAN)""",
 ]
-RUN_TABLES = ("bronze_pages", "silver_docs", "silver_chunks")
+RUN_TABLES = ("bronze_pages", "silver_docs", "silver_chunks", "check_results")
 
 
 class Store:
@@ -54,8 +57,9 @@ class Store:
             return
         cols = list(rows[0])
         placeholders = ", ".join("?" for _ in cols)
+        quoted = ", ".join(f'"{c}"' for c in cols)  # "check" is a reserved word
         self.con.executemany(
-            f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({placeholders})",
+            f"INSERT INTO {table} ({quoted}) VALUES ({placeholders})",
             [[row[c] for c in cols] for row in rows],
         )
 

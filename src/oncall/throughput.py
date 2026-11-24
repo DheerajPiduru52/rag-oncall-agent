@@ -23,12 +23,13 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
 import openai
 
+from urllib.parse import urlparse
+
 from oncall import probe
-from oncall.llm import MAX_CONCURRENCY, LLMConfig, chat_completion, make_client
+from oncall.llm import MAX_CONCURRENCY, LLMConfig, provider_label, chat_completion, make_client
 
 SCENARIO = next(s for s in probe.SCENARIOS if s.id == "html_change")
 
@@ -224,9 +225,9 @@ def main(argv: list[str] | None = None, *, sleep: Callable[[float], None] = time
         parser.error("--requests must be at least 1")
 
     config = LLMConfig.from_env()
-    secrets = (config.api_key,)
+    secrets = (config.api_key, urlparse(config.base_url).hostname or "")  # keep both out of raw files
     client = make_client(config, max_retries=0, timeout=120)
-    host = urlparse(config.base_url).hostname or "unknown"
+    host = provider_label()
     started = datetime.now(UTC)
     stamp = started.strftime("%Y%m%dT%H%M%SZ")
     raw_dir = args.out / "raw"
@@ -253,7 +254,7 @@ def main(argv: list[str] | None = None, *, sleep: Callable[[float], None] = time
     finished = datetime.now(UTC)
     meta = {
         "model": config.model,
-        "endpoint_host": host,
+        "endpoint_label": host,
         "started_utc": started.isoformat(timespec="seconds"),
         "finished_utc": finished.isoformat(timespec="seconds"),
         "settings": {k: (v.as_posix() if isinstance(v, Path) else v) for k, v in vars(args).items()},

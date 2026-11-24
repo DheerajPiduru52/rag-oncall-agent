@@ -31,11 +31,12 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
 import openai
 
-from oncall.llm import MAX_CONCURRENCY, LLMConfig, make_client
+from urllib.parse import urlparse
+
+from oncall.llm import MAX_CONCURRENCY, LLMConfig, provider_label, make_client
 
 # Draft enum for the probe only; the real enum is fixed on Day 4 with the harness.
 CATEGORIES = [
@@ -718,9 +719,9 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"--concurrency must be between 1 and {MAX_CONCURRENCY} (provider parallel cap)")
 
     config = LLMConfig.from_env()
-    secrets = (config.api_key,)
+    secrets = (config.api_key, urlparse(config.base_url).hostname or "")  # keep both out of raw files
     client = make_client(config, max_retries=0, timeout=120)
-    host = urlparse(config.base_url).hostname or "unknown"
+    host = provider_label()
     started = datetime.now(UTC)
     stamp = started.strftime("%Y%m%dT%H%M%SZ")
     raw_dir = args.out / "raw"
@@ -750,7 +751,7 @@ def main(argv: list[str] | None = None) -> int:
     finished = datetime.now(UTC)
     meta = {
         "model": config.model,
-        "endpoint_host": host,
+        "endpoint_label": host,
         "started_utc": started.isoformat(timespec="seconds"),
         "finished_utc": finished.isoformat(timespec="seconds"),
         "duration_s": round((finished - started).total_seconds(), 1),

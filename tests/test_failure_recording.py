@@ -11,9 +11,8 @@ import pytest
 
 from oncall import llm
 from oncall.pipeline import snapshot as snapshot_mod
-from oncall.pipeline.runner import run_pipeline
 from tests.test_fetch import FakeWeb
-from tests.test_pipeline_run import make_root, step
+from tests.test_pipeline_run import make_root, run_pipeline, step
 
 
 def run_json(data, run_id):

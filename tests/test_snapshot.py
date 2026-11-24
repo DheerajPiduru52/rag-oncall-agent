@@ -6,9 +6,8 @@ import duckdb
 import pytest
 
 from oncall.config import REPO_ROOT
-from oncall.pipeline.runner import run_pipeline
 from oncall.pipeline.snapshot import slim, snapshot
-from tests.test_pipeline_run import make_root, step
+from tests.test_pipeline_run import make_root, run_pipeline, step
 
 CORPUS = REPO_ROOT / "harness" / "fixtures" / "corpus"
 

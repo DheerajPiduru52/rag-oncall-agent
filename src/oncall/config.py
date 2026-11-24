@@ -44,12 +44,27 @@ class ChunkingConfig:
 
 
 @dataclass(frozen=True)
+class EmbeddingConfig:
+    model: str
+    dim: int
+    batch_size: int
+    normalize: bool
+
+
+@dataclass(frozen=True)
+class RetrievalConfig:
+    top_k: int
+
+
+@dataclass(frozen=True)
 class Config:
     root: Path
     crawl: CrawlConfig
     sources: tuple[Source, ...]
     extract: ExtractConfig
     chunking: ChunkingConfig
+    embedding: EmbeddingConfig
+    retrieval: RetrievalConfig
     raw: dict[str, Any]
     sha256: str  # of the config files' bytes, recorded in every run's metadata
 
@@ -76,6 +91,8 @@ def load_config(root: Path | None = None) -> Config:
         ),
         extract=ExtractConfig(**pipeline_raw["extract"]),
         chunking=ChunkingConfig(**pipeline_raw["chunking"]),
+        embedding=EmbeddingConfig(**pipeline_raw["embedding"]),
+        retrieval=RetrievalConfig(**pipeline_raw["retrieval"]),
         raw={"sources": sources_raw, "pipeline": pipeline_raw},
         sha256=digest.hexdigest(),
     )

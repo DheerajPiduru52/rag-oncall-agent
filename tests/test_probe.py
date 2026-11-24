@@ -265,7 +265,9 @@ def test_main_writes_summary_and_raw(tmp_path, monkeypatch):
     assert len(summaries) == 1
     text = summaries[0].read_text()
     data = json.loads(text)
-    assert data["meta"]["endpoint_host"] == "fake"
+    assert data["meta"]["endpoint_label"] == "third-party-gateway"
+    assert "endpoint_host" not in data["meta"]
+    assert all(v != "fake" for k, v in data["meta"].items() if k != "model")
     assert "k-secret" not in text and "pw" not in text
     raw = list((tmp_path / "raw").glob("*.jsonl"))[0].read_text().splitlines()
     assert len(raw) == len(SCENARIOS) + 2 + 2  # trials + tool_choice + burst

@@ -5,7 +5,15 @@ from pathlib import Path
 
 import duckdb
 
-from oncall.pipeline.runner import run_pipeline
+from oncall.pipeline.embed import HashEmbedder
+from oncall.pipeline.runner import run_pipeline as _run_pipeline
+
+
+def run_pipeline(**kw):
+    """Bronze and silver only, with the test embedder, unless a test asks otherwise."""
+    kw.setdefault("steps", ("bronze", "silver"))
+    kw.setdefault("embedder", HashEmbedder())
+    return _run_pipeline(**kw)
 
 def step(meta, name):
     return next(s for s in meta["steps"] if s["name"] == name)
@@ -21,7 +29,7 @@ def page(title: str, n_paras: int = 6) -> bytes:
             f"<main><article><h1>{title}</h1>{body}</article></main></body></html>").encode()
 
 
-def make_root(tmp: Path, *, chunk_size=400, pages_per_source=2, broken_source=None) -> Path:
+def make_root(tmp: Path, *, chunk_size=400, pages_per_source=2, broken_source=None, dim=384) -> Path:
     root = tmp / "repo"
     (root / "config").mkdir(parents=True)
     sources = []
@@ -45,7 +53,9 @@ def make_root(tmp: Path, *, chunk_size=400, pages_per_source=2, broken_source=No
         '[crawl]\nuser_agent = "t"\nmin_delay_s = 0\ntimeout_s = 5\nmax_attempts = 1\n\n' + "\n".join(sources))
     (root / "config" / "pipeline.toml").write_text(
         f"[extract]\ninclude_tables = true\nmin_doc_chars = 50\n\n"
-        f"[chunking]\nchunk_size = {chunk_size}\nchunk_overlap = 40\nmin_chunk_chars = 20\n")
+        f"[chunking]\nchunk_size = {chunk_size}\nchunk_overlap = 40\nmin_chunk_chars = 20\n\n"
+        f"[embedding]\nmodel = \"hash\"\ndim = {dim}\nbatch_size = 8\nnormalize = true\n\n"
+        "[retrieval]\ntop_k = 5\n")
     return root
 
 
@@ -54,7 +64,9 @@ def test_fixture_run_succeeds_and_records_everything(tmp_path):
     data = tmp_path / "data"
     meta = run_pipeline(root=root, data_dir=data, mode="fixture", run_id="r1", console=None)
     assert meta["status"] == "success"
-    assert [s["name"] for s in meta["steps"]] == ["setup", "bronze", "silver"]
+    assert [(s["name"], s["status"]) for s in meta["steps"]] == [
+        ("setup", "success"), ("bronze", "success"), ("silver", "success"),
+        ("gold", "skipped"), ("checks", "skipped")]
     assert step(meta, "bronze")["metrics"]["pages_ok"] == 4
     silver = step(meta, "silver")["metrics"]
     assert silver["docs"] == 4 and silver["empty_extractions"] == 0

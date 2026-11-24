@@ -59,6 +59,18 @@ class LLMConfig:
         return f"LLMConfig(base_url={self.base_url!r}, model={self.model!r}, api_key=***)"
 
 
+DEFAULT_PROVIDER_LABEL = "third-party-gateway"
+
+
+def provider_label(env=None) -> str:
+    """Generic name for the endpoint, written to result files instead of its hostname.
+
+    Override with LLM_PROVIDER_LABEL. The real base URL never leaves the environment.
+    """
+    env = os.environ if env is None else env
+    return (env.get("LLM_PROVIDER_LABEL") or "").strip() or DEFAULT_PROVIDER_LABEL
+
+
 def make_client(config: LLMConfig, *, max_retries: int = 0, timeout: float = 60.0) -> OpenAI:
     """Build an OpenAI-compatible client.
 

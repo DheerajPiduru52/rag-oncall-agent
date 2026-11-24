@@ -119,7 +119,9 @@ def test_main_writes_files_without_api_key(tmp_path, monkeypatch):
     assert len(summaries) == 1
     text = summaries[0].read_text()
     data = json.loads(text)
-    assert data["meta"]["endpoint_host"] == "fake"
+    assert data["meta"]["endpoint_label"] == "third-party-gateway"
+    assert "endpoint_host" not in data["meta"]
+    assert all(v != "fake" for k, v in data["meta"].items() if k != "model")
     assert KEY not in text and "pw" not in text
     assert set(data["summary"]["observed_speedup_vs_c1"]) == {"1", "2"}
     assert data["summary"]["levels"]["2"]["ok"] == 4
