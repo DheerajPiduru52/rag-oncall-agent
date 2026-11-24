@@ -269,3 +269,33 @@ def test_main_writes_summary_and_raw(tmp_path, monkeypatch):
     assert "k-secret" not in text and "pw" not in text
     raw = list((tmp_path / "raw").glob("*.jsonl"))[0].read_text().splitlines()
     assert len(raw) == len(SCENARIOS) + 2 + 2  # trials + tool_choice + burst
+
+
+def test_burst_never_exceeds_concurrency_cap():
+    import threading
+
+    lock, live, peak = threading.Lock(), [0], [0]
+    base, _ = fake_endpoint()
+
+    def handler(request):
+        with lock:
+            live[0] += 1
+            peak[0] = max(peak[0], live[0])
+        import time as _t
+        _t.sleep(0.05)
+        try:
+            return base(request)
+        finally:
+            with lock:
+                live[0] -= 1
+
+    records = probe.run_burst(fake_client(handler), "fake", 12)
+    assert len(records) == 12 and peak[0] <= probe.MAX_CONCURRENCY == 4
+
+
+def test_burst_rejects_concurrency_above_cap():
+    handler, _ = fake_endpoint()
+    with pytest.raises(ValueError):
+        probe.run_burst(fake_client(handler), "fake", 6, concurrency=5)
+    with pytest.raises(SystemExit):
+        probe.main(["--concurrency", "5"])

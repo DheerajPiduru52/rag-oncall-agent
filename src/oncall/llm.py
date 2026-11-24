@@ -15,6 +15,10 @@ from openai import OpenAI
 
 ENV_VARS = ("LLM_BASE_URL", "LLM_API_KEY", "LLM_MODEL")
 
+# The provider allows at most 5 parallel requests per account; a 6th gets
+# 429 session_limit_reached. Every caller in this project keeps at least one slot free.
+MAX_CONCURRENCY = 4
+
 
 class LLMConfigError(RuntimeError):
     """Raised when the LLM_* environment variables are missing or empty."""

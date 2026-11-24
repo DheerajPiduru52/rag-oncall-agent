@@ -1,14 +1,15 @@
 """Probe an OpenAI-compatible model for reliable structured tool calls and rate-limit behaviour.
 
 Usage:
-    uv run --env-file .env python scripts/probe_llm.py [--repeats 5] [--burst 10]
+    uv run --env-file .env python scripts/probe_llm.py [--repeats 5] [--burst 8] [--concurrency 4]
 
 Three phases:
 1. Tool-call trials: fixed scenarios shaped like the on-call agent's real decisions, each
    with a known correct tool and arguments. Every reply is checked for JSON validity,
    schema conformance and correct tool and arguments.
 2. tool_choice support: whether "required" and forcing one named function are accepted.
-3. Burst: N small concurrent requests, to see how and when the provider rate-limits.
+3. Burst: N small requests sent through at most MAX_CONCURRENCY (4) parallel workers,
+   to see how the provider rate-limits a short spike without breaking its parallel cap.
 
 The client runs with max_retries=0, so every 429 and timeout is observed and recorded.
 The probe's own backoff obeys Retry-After when the provider sends it.
@@ -34,7 +35,7 @@ from urllib.parse import urlparse
 
 import openai
 
-from oncall.llm import LLMConfig, make_client
+from oncall.llm import MAX_CONCURRENCY, LLMConfig, make_client
 
 # Draft enum for the probe only; the real enum is fixed on Day 4 with the harness.
 CATEGORIES = [
@@ -512,9 +513,16 @@ def probe_tool_choice(
 
 
 def run_burst(
-    client: openai.OpenAI, model: str, n: int, *, secrets: tuple[str, ...] = ()
+    client: openai.OpenAI,
+    model: str,
+    n: int,
+    *,
+    concurrency: int = MAX_CONCURRENCY,
+    secrets: tuple[str, ...] = (),
 ) -> list[dict[str, Any]]:
-    """Fire n tiny requests at once, no retries, and record what comes back."""
+    """Send n tiny requests through at most `concurrency` workers, no retries, and record each."""
+    if not 1 <= concurrency <= MAX_CONCURRENCY:
+        raise ValueError(f"concurrency must be between 1 and {MAX_CONCURRENCY}, got {concurrency}")
 
     def one(i: int) -> dict[str, Any]:
         start = time.perf_counter()
@@ -539,7 +547,7 @@ def run_burst(
         record["latency_s"] = round(time.perf_counter() - start, 3)
         return record
 
-    with ThreadPoolExecutor(max_workers=n) as pool:
+    with ThreadPoolExecutor(max_workers=min(n, concurrency)) as pool:
         return list(pool.map(one, range(n)))
 
 
@@ -564,6 +572,7 @@ def summarise(
     tool_choice: dict[str, Any],
     burst: list[dict[str, Any]],
     tool_choice_trials: list[Trial] | None = None,
+    burst_parallel: int | None = None,
 ) -> dict[str, Any]:
     tool_choice_trials = tool_choice_trials or []
     expected_tool = {s.id: s.expect_tool for s in SCENARIOS}
@@ -642,6 +651,7 @@ def summarise(
             "retry_after_hints_s": hints,
             "total_backoff_wait_s": round(sum(waits), 3),
             "burst_size": len(burst),
+            "burst_max_parallel": burst_parallel,
             "burst_status_counts": burst_statuses,
             "burst_latency_s_max": max((r["latency_s"] for r in burst), default=None),
             "rate_limit_headers_on_200": headers_on_200,
@@ -683,7 +693,8 @@ def print_summary(summary: dict[str, Any]) -> None:
           f"{rl['sequential_requests_that_hit_429']} requests; "
           f"{rl['sequential_requests_failed_on_429']} gave up; waited {rl['total_backoff_wait_s']}s in total")
     print(f"  Retry-After hints seen (s): {rl['retry_after_hints_s'] or 'none'}")
-    print(f"  burst of {rl['burst_size']} concurrent: {rl['burst_status_counts']}, "
+    print(f"  burst of {rl['burst_size']} requests, {rl['burst_max_parallel']} in parallel: "
+          f"{rl['burst_status_counts']}, "
           f"slowest {rl['burst_latency_s_max']}s")
     print(f"  rate-limit headers on 200: {rl['rate_limit_headers_on_200'] or 'none'}")
     print(f"  rate-limit headers on 429: {rl['rate_limit_headers_on_429'] or 'none'}")
@@ -696,11 +707,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--repeats", type=int, default=5, help="times to run each scenario")
     parser.add_argument("--interval", type=float, default=1.0, help="seconds between sequential requests")
-    parser.add_argument("--burst", type=int, default=10, help="concurrent requests in the burst phase (0 skips)")
+    parser.add_argument("--burst", type=int, default=8, help="requests in the burst phase (0 skips)")
+    parser.add_argument("--concurrency", type=int, default=MAX_CONCURRENCY,
+                        help=f"parallel workers in the burst phase (1-{MAX_CONCURRENCY})")
     parser.add_argument("--max-rate-retries", type=int, default=4, help="429 retries per request")
     parser.add_argument("--temperature", type=float, default=0.0)
     parser.add_argument("--out", type=Path, default=Path("results/probe"))
     args = parser.parse_args(argv)
+    if not 1 <= args.concurrency <= MAX_CONCURRENCY:
+        parser.error(f"--concurrency must be between 1 and {MAX_CONCURRENCY} (provider parallel cap)")
 
     config = LLMConfig.from_env()
     secrets = (config.api_key,)
@@ -712,7 +727,7 @@ def main(argv: list[str] | None = None) -> int:
     raw_dir.mkdir(parents=True, exist_ok=True)
     raw_path = raw_dir / f"probe-{stamp}.jsonl"
     print(f"Probing {config.model} at {host}: {len(SCENARIOS)} scenarios x {args.repeats}, "
-          f"then tool_choice checks, then burst of {args.burst}")
+          f"then tool_choice checks, then burst of {args.burst} at {args.concurrency} parallel")
 
     # Raw records are appended as each request finishes, so an interrupted run keeps its data.
     with raw_path.open("w", encoding="utf-8") as fh:
@@ -725,11 +740,13 @@ def main(argv: list[str] | None = None) -> int:
                             secrets=secrets, sink=sink)
         tool_choice, tc_trials = probe_tool_choice(client, config.model, args.max_rate_retries,
                                                    secrets=secrets, sink=sink)
-        burst = run_burst(client, config.model, args.burst, secrets=secrets) if args.burst > 0 else []
+        burst = (run_burst(client, config.model, args.burst, concurrency=args.concurrency, secrets=secrets)
+                 if args.burst > 0 else [])
         for r in burst:
             sink({"phase": "burst", **r})
 
-    summary = summarise(trials, tool_choice, burst, tc_trials)
+    summary = summarise(trials, tool_choice, burst, tc_trials,
+                        burst_parallel=min(args.burst, args.concurrency) if burst else 0)
     finished = datetime.now(UTC)
     meta = {
         "model": config.model,
