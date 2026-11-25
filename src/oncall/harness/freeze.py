@@ -26,6 +26,7 @@ FROZEN_GLOBS = (
     "eval/*.toml", "eval/*.json",
     "harness/cases/**/*.toml", "harness/cases_heldout/**/*.toml",
     "harness/fixtures/corpus/manifest.json",
+    "harness/splits/*.toml",
 )
 MANIFEST = "FROZEN.json"
 

@@ -68,7 +68,10 @@ class ToolError(Exception):
 
 
 class IncidentTools:
-    def __init__(self, workdir: Path):
+    def __init__(self, workdir: Path, max_sandbox_runs: int = MAX_SANDBOX_RUNS):
+        if not 1 <= max_sandbox_runs <= MAX_SANDBOX_RUNS:
+            raise ValueError(f"max_sandbox_runs must be 1..{MAX_SANDBOX_RUNS}")
+        self.max_sandbox_runs = max_sandbox_runs
         self.workdir = Path(workdir).resolve()
         self.doc, self.incident = load_incident(self.workdir)
         self.sandbox_root = self.workdir / "sandbox"
@@ -401,8 +404,8 @@ class IncidentTools:
             return {"run_id": None, "applied": False, "refused_paths": refused,
                     "error": "only config/ and src/oncall/pipeline/{bronze,silver,gold,embed,chunking,fetch}.py "
                              "may be changed"}
-        if self._sandbox_runs >= MAX_SANDBOX_RUNS:
-            raise ToolError(f"sandbox run limit reached ({MAX_SANDBOX_RUNS} per incident)")
+        if self._sandbox_runs >= self.max_sandbox_runs:
+            raise ToolError(f"sandbox run limit reached ({self.max_sandbox_runs} per incident)")
         run_id = f"sbx-{self._sandbox_runs + 1:03d}"
         base = self.sandbox_root / run_id
         repo = fork(self.incident, base / "repo")
@@ -427,7 +430,7 @@ class IncidentTools:
         except subprocess.TimeoutExpired:
             return {"run_id": run_id, "applied": True, "status": "timed_out",
                     "error": f"the sandbox pipeline run took longer than {SANDBOX_TIMEOUT_S} s and was stopped",
-                    "sandbox_runs_left": MAX_SANDBOX_RUNS - self._sandbox_runs}
+                    "sandbox_runs_left": self.max_sandbox_runs - self._sandbox_runs}
         failed = next((s for s in meta.get("steps", []) if s["status"] == "failed"), None)
         checks = next((s for s in meta.get("steps", []) if s["name"] == "checks"), {})
         return {"run_id": run_id, "applied": True, "status": meta["status"],
@@ -436,7 +439,7 @@ class IncidentTools:
                 "error_message": failed and failed["error"]["message"][:500],
                 "failed_checks": [{k: r[k] for k in ("check", "scope", "value", "op", "threshold")}
                                   for r in checks.get("metrics", {}).get("results", []) if not r["passed"]],
-                "sandbox_runs_left": MAX_SANDBOX_RUNS - self._sandbox_runs}
+                "sandbox_runs_left": self.max_sandbox_runs - self._sandbox_runs}
 
 
 TOOL_NAMES = [n[len("tool_"):] for n in dir(IncidentTools) if n.startswith("tool_")]

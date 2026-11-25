@@ -303,7 +303,7 @@ def test_sandbox_budget_and_refusals_do_not_copy_or_count(incidents, monkeypatch
     for _ in range(3):
         assert j(tools.call("run_pipeline_sandbox", patch=[{"path": "README.md", "content": "x"}]))["applied"] is False
     assert tools._sandbox_runs == before
-    monkeypatch.setattr(tools_mod, "MAX_SANDBOX_RUNS", before)
+    monkeypatch.setattr(tools, "max_sandbox_runs", before)  # no runs left
     assert "limit" in j(tools.call("run_pipeline_sandbox", patch=[{"path": "config/x.toml", "content": "a = 1"}]))["error"]
     assert "larger" in j(tools.call("run_pipeline_sandbox",
                                     patch=[{"path": "config/x.toml", "content": "x" * 300_000}]))["error"]

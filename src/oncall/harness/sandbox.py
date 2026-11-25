@@ -40,7 +40,7 @@ from oncall.harness.cases import Case
 from oncall.harness.mutations import apply_edit, apply_upstream
 
 EXCLUDE_FROM_SANDBOX = ("eval/", "harness/", "src/oncall/harness/", "src/oncall/evaluation/", "src/oncall/monitor/",
-                        "src/oncall/mcp_server/", "tests/", "results/", "FROZEN.json",
+                        "src/oncall/mcp_server/", "src/oncall/agent/", "tests/", "results/", "FROZEN.json",
                         ".github/")  # workflows describe the harness
 CORPUS = Path("harness") / "fixtures" / "corpus"
 DEFAULT_WORKROOT = Path(tempfile.gettempdir()) / "oncall-incidents"

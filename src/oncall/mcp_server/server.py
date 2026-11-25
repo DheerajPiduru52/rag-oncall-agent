@@ -16,7 +16,7 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
-from oncall.mcp_server.tools import IncidentTools
+from oncall.mcp_server.tools import MAX_SANDBOX_RUNS, IncidentTools
 
 INSTRUCTIONS = (
     "Tools for one pipeline incident. Start with get_alert. Paths are virtual: repo/..., data/... "
@@ -82,9 +82,10 @@ def build_server(tools: IncidentTools) -> MCPServer:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--incident", type=Path, required=True)
+    parser.add_argument("--max-sandbox-runs", type=int, default=MAX_SANDBOX_RUNS)
     args = parser.parse_args(argv)
     os.environ["ONCALL_AGENT"] = "1"  # human-only scripts refuse to run under the agent's tools
-    build_server(IncidentTools(args.incident)).run()
+    build_server(IncidentTools(args.incident, args.max_sandbox_runs)).run()
     return 0
 
 

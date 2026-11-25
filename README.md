@@ -101,6 +101,60 @@ official MCP Python SDK. Tools: `get_alert`, `get_run_metadata`, `read_logs`, `g
 - **Commits:** culprit commits have generic messages and every commit has the same time of day; the
   diff is the evidence.
 
+## Agent (eval mode)
+
+`python -m oncall.evaluation.agent_eval --split tuning|validation [--case ID]` prepares each
+incident, runs the agent against it and scores the result locally. Eval mode never opens a pull
+request (live mode comes later). The agent is a LangGraph loop (`src/oncall/agent/graph.py`): the
+model asks for tool calls, the MCP server (stdio subprocess) answers them, and the loop ends when a
+report is accepted or a cap is hit.
+
+- **Tuning and validation split.** The 33 development cases are split 16 / 17 in
+  `harness/splits/dev.toml`, stratified by failure type (and severity for retrieval drops) with a
+  fixed seed. The split is frozen. Prompts are iterated on the tuning set only, and results are
+  reported per set. Held-out cases cannot be selected by this tool.
+- **What the prompts contain** (`src/oncall/agent/prompts.py`, `src/oncall/agent/report.py`): a
+  short description of the pipeline and of the virtual paths; a general investigation method (read
+  the alert, gather evidence from runs, logs, checks, the monitor, the code and recent commits,
+  separate symptoms from causes, decide whether the cause is inside the repository or outside it,
+  test a minimal patch in the sandbox and confirm checks and monitor, otherwise escalate); a
+  one-sentence definition of each of the six categories; the decision rule that the first four are
+  fixed and outage and corrupted-source incidents are escalated; the report format; and the budget.
+  They contain no per-category fix recipes and nothing about any particular case
+  (`tests/test_agent.py` checks that no case id appears in them).
+- **Structured report.** The agent finishes with `submit_report`: category (fixed enum), action
+  (fix or escalate), `patch_run_id` (the sandbox run whose patch is the fix; it must have
+  succeeded, and the patch is taken from that run, not retyped), 1 to 8 evidence items (the
+  `[ref tN]` label of an earlier tool result plus a 12 to 300 character quote that must appear in
+  that result), and a summary. An invalid report gets one retry with the problems listed; a second
+  invalid report ends the incident as `invalid_output`. If the invalid report came on the last
+  allowed turn, there is no turn left for the retry and the outcome is `cap_reached` (turns).
+- **Caps per incident:** 20 model turns, 3 sandbox runs, 15 minutes wall clock, 8 tool calls per
+  turn. Hitting a cap ends the incident as `cap_reached` with the cap named; it is never counted as
+  an escalation. A fourth sandbox request ends the incident at once, and any other calls in that
+  turn, a report included, are not run. Several lookups may be requested in one turn.
+- **Guard.** The eval process and the MCP server run with `ONCALL_AGENT=1`, so the freeze-manifest
+  writer and the re-baseline script refuse to run. The MCP server is started with a minimal
+  environment that never contains the `LLM_*` variables.
+- **Records.** Each incident writes one JSON file under `results/agent/<split>-<time>/` with the
+  outcome, the report, the patch, turns, tokens, tool calls (with arguments and output sizes),
+  model-request retries, report retries, wall time and the full transcript.
+
+First tuning runs (4 tuning cases, one each of HTML change, dimension mismatch, subtle retrieval
+drop and outage; `results/agent/tuning-*`). These are development runs on 4 cases, not agent
+accuracy:
+
+| run | prompt | dim-02 | html-01 | ret-06 | outage-03 |
+|---|---|---|---|---|---|
+| 20261125T215458Z | v1 | invalid_output | invalid_output | cap_reached (turns) | invalid_output |
+| 20261125T221415Z | v2 | fixed | unneeded_escalation (said corrupted_source) | fixed (said chunking_config) | correct_escalation |
+
+Run 1 failed on the report format: evidence cited provider tool-call ids, which the model never
+sees in result text, and it invented ids. v2 labels every tool result `[ref tN]` and evidence cites
+that label. After a code review, v3 adds a 12-character minimum for quotes; v3 has not been run
+yet. In run 2, model requests had p50 23.5 s and p90 42.0 s latency (65 requests); incidents
+took 282 to 757 s and 10 to 20 turns.
+
 ## Failure harness
 
 40 cases in `harness/` (protected), each a reproducible mutation plus its label: root-cause
@@ -169,6 +223,9 @@ Freeze log:
   the monitor reports "unavailable" instead of 0 without an index. Re-validated: dev 33/33,
   held-out 7/7, all tests. No agent code had run (the MCP tools exist and are tested by
   direct calls; no LLM was involved).
+- 2026-11-25: added `harness/splits/dev.toml` (tuning / validation split of the development
+  cases) to the manifest, written before the agent's first run. No previously frozen file changed
+  (all 51 earlier hashes identical), so no re-validation was needed for it.
 
 ## Known limits
 
