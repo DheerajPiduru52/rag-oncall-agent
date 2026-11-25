@@ -32,7 +32,7 @@ def test_monitor_api_returns_aggregates_only(monkeypatch):
     fake = {"hits": 3, "queries": 30, "mrr": 0.1, "per_query": [{"id": "secret", "rank": 1}], "k": 5}
     monkeypatch.setattr(monitor, "_score", lambda *a, **k: fake)
     s = monitor.score_run(REPO_ROOT, None, REPO_ROOT, "x")
-    assert s == {"hits": 3, "queries": 30, "mrr": 0.1}
+    assert s == {"status": "ok", "hits": 3, "queries": 30, "mrr": 0.1}
     alert = monitor.alert_for_run(REPO_ROOT, None, REPO_ROOT, "x")
     assert alert["alert"] == "retrieval_monitor_drop"
     assert "secret" not in json.dumps(alert) and "per_query" not in json.dumps(alert)
@@ -75,3 +75,9 @@ def test_compare_reports_flips_and_drift():
     d = compare(a, b)
     assert d["flips"] == {"x": {"ok": (True, False)}}
     assert d["drift"] == {"x": {"broken.hidden_hits": (20, 21)}}
+
+
+def test_monitor_is_unavailable_not_zero_without_an_index(tmp_path):
+    s = monitor.score_run(REPO_ROOT, None, tmp_path, "no-such-run")
+    assert s == {"status": "unavailable", "reason": "no usable vector index for this run"}
+    assert monitor.alert_for_run(REPO_ROOT, None, tmp_path, "no-such-run")["alert"] is None

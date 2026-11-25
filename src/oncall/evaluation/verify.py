@@ -12,6 +12,7 @@ fault, false in the broken state and true once it is repaired. Forms:
     metric = "run.status"               the run's status
     metric = "check:<name>[<scope>]"    whether a visible check passed, e.g. check:page_length_ok[duckdb]
     metric = "monitor.<key>"            the retrieval monitor result, e.g. monitor.alert
+    metric = "content.<key>"            measured from the run's stored chunks, e.g. content.code_lines
 compared (op = ">=", "<=", "==") with either `value` or `ref` (another metric, or
 "baseline.<path>" in the recorded thresholds baseline) times an optional `factor`.
 """
@@ -43,7 +44,7 @@ def _walk(node: Any, parts: list[str]) -> Any:
 
 
 def lookup(meta: dict[str, Any], dotted: str, *, monitor_result: dict[str, Any] | None = None,
-           baseline: dict[str, Any] | None = None) -> Any:
+           baseline: dict[str, Any] | None = None, content: dict[str, Any] | None = None) -> Any:
     """Resolve an expectation path against a run (and the monitor / recorded baseline). Missing -> None."""
     if dotted == "run.status":
         return meta.get("status")
@@ -54,7 +55,9 @@ def lookup(meta: dict[str, Any], dotted: str, *, monitor_result: dict[str, Any] 
                    if r["check"] == name and r["scope"] == scope]
         return all(r["passed"] for r in results) if results else None
     head, *rest = dotted.split(".")
-    if head == "monitor":
+    if head == "content":
+        value = _walk(content or {}, rest)
+    elif head == "monitor":
         value = _walk(monitor_result or {}, rest)
     elif head == "baseline":
         value = _walk(baseline or {}, rest)
@@ -68,14 +71,37 @@ def recorded_baseline() -> dict[str, Any]:
     return json.loads(thresholds_path(REPO_ROOT).read_text(encoding="utf-8"))["baseline"]
 
 
+CODE_CHARS = "(){}=_[]"
+
+
+def content_metrics(data: Path, run_id: str) -> dict[str, Any]:
+    """Facts about what the run actually stored, read straight from its DuckDB file."""
+    import duckdb
+
+    db = data / "pipeline.duckdb"
+    if not db.exists():
+        return {}
+    try:
+        con = duckdb.connect(str(db), read_only=True)
+        try:
+            rows = con.execute("SELECT text FROM silver_chunks WHERE run_id = ?", [run_id]).fetchall()
+        finally:
+            con.close()
+    except Exception:
+        return {}
+    return {"code_lines": sum(1 for (text,) in rows for ln in (text or "").splitlines()
+                              if any(c in ln for c in CODE_CHARS))}
+
+
 def check_expectations(meta: dict[str, Any], expects: list[dict[str, Any]], *,
-                       monitor_result: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+                       monitor_result: dict[str, Any] | None = None,
+                       content: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     base = recorded_baseline()
     out = []
     for e in expects:
-        actual = lookup(meta, e["metric"], monitor_result=monitor_result, baseline=base)
+        actual = lookup(meta, e["metric"], monitor_result=monitor_result, baseline=base, content=content)
         if "ref" in e:
-            target = lookup(meta, e["ref"], monitor_result=monitor_result, baseline=base)
+            target = lookup(meta, e["ref"], monitor_result=monitor_result, baseline=base, content=content)
             target = None if target is None else (target * e["factor"] if "factor" in e else target)
         else:
             target = e.get("value")
@@ -120,7 +146,8 @@ def judge_run(incident: Incident, repo: Path, data: Path, meta: dict[str, Any]) 
     except Exception as exc:  # e.g. the patched config cannot be loaded
         hidden_result = {"passed": False, "error": f"{type(exc).__name__}: {exc}"[:500]}
         monitor_result = {"alert": "monitor_unavailable", "error": type(exc).__name__}
-    expects = check_expectations(meta, incident.case.verify.get("expect", []), monitor_result=monitor_result)
+    expects = check_expectations(meta, incident.case.verify.get("expect", []), monitor_result=monitor_result,
+                                 content=content_metrics(data, meta["run_id"]))
     case_ok = bool(expects) and all(e["passed"] for e in expects)
     return {
         "visible_passed": visible,

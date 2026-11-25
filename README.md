@@ -4,7 +4,7 @@
 
 An on-call agent for a small RAG ingestion pipeline. A pipeline runs daily, a harness breaks it on purpose, and the agent diagnoses each failure. It then either proposes a tested fix as a pull request or escalates to a human. Evals, tracing and a CI gate measure how often it gets things right.
 
-**Status:** Day 4 of 9. The pipeline, its daily workflow and the 40-case failure harness are in place; the agent comes next.
+**Status:** Day 5 of 9. Pipeline, daily workflow, 40-case failure harness and the agent's MCP server are in place; the agent itself comes next.
 
 ## Model configuration
 
@@ -76,6 +76,31 @@ dependencies and the embedding model cached.
 throughput at concurrency 1, 2, 4) write their summaries to `results/`. The one-turn probe
 is a format check, not a measure of agent accuracy.
 
+## MCP server (the agent's only view of an incident)
+
+`python -m oncall.mcp_server --incident <dir>` serves one prepared incident over stdio with the
+official MCP Python SDK. Tools: `get_alert`, `get_run_metadata`, `read_logs`, `get_check_results`,
+`recent_commits`, `list_files`, `read_file`, `get_monitor_score`, `run_pipeline_sandbox`.
+
+- **Alert routing:** a failed step sends the run failure only; failed health checks send the failed
+  checks; passing checks with the retrieval monitor below its floor send the monitor drop. The alert
+  is built from what the run recorded and names no case, category or severity.
+- **What is readable:** a virtual tree of `repo/` (the incident repo), `data/` (the incident run's
+  outputs) and `sandbox/<run_id>/data/` (the agent's own sandbox runs). Harness, eval, monitor and
+  freeze files, case labels, reference fixes, the simulated upstream, git internals and the tool-call
+  log are refused for every path form tried (see `tests/test_mcp_server.py`). Local paths in outputs
+  are replaced with `<local>`.
+- **Monitor:** aggregate hits and MRR against the baseline, or `unavailable` when the run has no
+  usable index. Scored uncached and offline.
+- **Sandbox runs:** a patch (exact `{path, old, new}` edits) is applied to a copy of the repo and the
+  whole pipeline runs on the incident's corpus; only `config/` and the six pipeline step modules may
+  change; 5 runs per incident.
+- **Cost control:** every reply is capped at 8000 characters; logs, files and diffs page with
+  offsets and say what was cut. Every call is logged to `<incident>/tool_calls.jsonl` with its
+  arguments, output size, error and duration.
+- **Commits:** culprit commits have generic messages and every commit has the same time of day; the
+  diff is the evidence.
+
 ## Failure harness
 
 40 cases in `harness/` (protected), each a reproducible mutation plus its label: root-cause
@@ -138,6 +163,12 @@ Freeze log:
 
 - 2026-11-25: initial freeze, after the Day 4 review fixes (monitor set, per-case verification,
   hidden MRR floor, per-page length check).
+- 2026-11-25: ret-03's verification changed from "chunk count back to baseline" to a content
+  check (lines containing code characters are back in the stored chunks: 3707 in the baseline
+  run, 0 when stripped); culprit commit messages made generic so they do not name the mutation;
+  the monitor reports "unavailable" instead of 0 without an index. Re-validated: dev 33/33,
+  held-out 7/7, all tests. No agent code had run (the MCP tools exist and are tested by
+  direct calls; no LLM was involved).
 
 ## Known limits
 
@@ -145,5 +176,8 @@ Freeze log:
   copy of the repo outside this repo, with a minimal environment (no API keys or tokens) and a
   private copy of the cache, and patches are limited to an allowlist. It still runs as the same
   user on the same machine and could read files it is pointed at. There is no container.
+- The monitor and the hidden set target the same 30 pages with independent wording, so their
+  scores are correlated: a patch tuned to restore the monitor tends to restore hidden too. The
+  hidden set stays unseen, but it is not an independent sample of pages.
 - The failures are designed by me and injected into my own pipeline; scores measure the agent on
   this harness, not on incidents in general.

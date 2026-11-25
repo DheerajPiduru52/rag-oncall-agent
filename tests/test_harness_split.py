@@ -135,3 +135,23 @@ def test_sandbox_copy_excludes_eval_harness_and_scoring_code():
     assert not [f for f in files if f.startswith(EXCLUDE_FROM_SANDBOX)]
     assert "src/oncall/checks/health.py" in files  # the pipeline still needs its checks
     assert not any("hidden" in f for f in files)
+
+
+def _tokens(text):
+    import re
+
+    return set(re.findall(r"[a-z]+", text.lower()))
+
+
+@pytest.mark.heldout  # reads every case file, held-out included
+def test_commit_messages_do_not_name_the_mutation():
+    from oncall.harness.sandbox import CODE_NOISE_COMMITS, NOISE_COMMITS
+
+    every = load_cases("dev") + load_cases("heldout")
+    for case in every:
+        if not case.commit_message:
+            continue
+        banned = {w for w in _tokens(case.id) if len(w) > 3} | _tokens(case.category.replace("_", " "))
+        assert not (_tokens(case.commit_message) & banned), (case.id, case.commit_message)
+    for *_, message in NOISE_COMMITS + CODE_NOISE_COMMITS:
+        assert not (_tokens(message) & {"bug", "break", "broken", "fix", "mutation", "incident"}), message

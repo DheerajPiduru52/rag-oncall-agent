@@ -40,9 +40,11 @@ from oncall.harness.cases import Case
 from oncall.harness.mutations import apply_edit, apply_upstream
 
 EXCLUDE_FROM_SANDBOX = ("eval/", "harness/", "src/oncall/harness/", "src/oncall/evaluation/", "src/oncall/monitor/",
-                        "tests/", "results/")
+                        "src/oncall/mcp_server/", "tests/", "results/", "FROZEN.json",
+                        ".github/")  # workflows describe the harness
 CORPUS = Path("harness") / "fixtures" / "corpus"
 DEFAULT_WORKROOT = Path(tempfile.gettempdir()) / "oncall-incidents"
+COMMIT_TIME = "10:00:00+00:00"  # every commit at the same time of day: timing is no tell
 GIT_ENV = {"GIT_AUTHOR_NAME": "pipeline-dev", "GIT_AUTHOR_EMAIL": "dev@example.invalid",
            "GIT_COMMITTER_NAME": "pipeline-dev", "GIT_COMMITTER_EMAIL": "dev@example.invalid"}
 
@@ -155,7 +157,13 @@ def _sanitise(repo: Path) -> None:
     readme = repo / "README.md"
     if readme.exists():
         text = readme.read_text(encoding="utf-8")
-        readme.write_text(text.split("\n## Failure harness")[0].rstrip() + "\n", encoding="utf-8", newline="\n")
+        # The incident repo gets a pipeline-only README: the "## Pipeline" section and nothing about
+        # the demo, the harness, the agent's tools or how it is scored.
+        start = text.find("\n## Pipeline")
+        body = text[start:].split("\n## ", 2)[1] if start >= 0 else ""
+        body = re.sub(r"`harness/fixtures/corpus/`[^.]*\.", "A committed snapshot of a live run is used for fixture runs.",
+                      body)
+        readme.write_text("# rag pipeline\n\n## " + body.rstrip() + "\n", encoding="utf-8", newline="\n")
     pyproject = repo / "pyproject.toml"
     if pyproject.exists():
         lines = pyproject.read_text(encoding="utf-8").splitlines()
@@ -206,7 +214,7 @@ def materialise(case: Case, workdir: Path | None = None, root: Path = REPO_ROOT)
 
     _git(repo, "init", "-q", "-b", "main")
     _git(repo, "add", "-A")
-    _git(repo, "commit", "-q", "-m", "Pipeline baseline", date="2026-11-20T09:00:00+00:00")
+    _git(repo, "commit", "-q", "-m", "Pipeline baseline", date=f"2026-11-20T{COMMIT_TIME}")
     rng = random.Random(case.id)
     edits = [m for m in case.mutations if m["op"] == "edit"]
     touched = {e["path"] for e in edits}
@@ -217,16 +225,16 @@ def materialise(case: Case, workdir: Path | None = None, root: Path = REPO_ROOT)
     day = 21
     for path, old, new, message in before:
         apply_edit(repo, {"path": path, "old": old, "new": new})
-        _git(repo, "commit", "-q", "-am", message, date=f"2026-11-{day}T10:00:00+00:00")
+        _git(repo, "commit", "-q", "-am", message, date=f"2026-11-{day}T{COMMIT_TIME}")
         day += 1
     for edit in edits:
         apply_edit(repo, edit)
     if edits:
-        _git(repo, "commit", "-q", "-am", case.commit_message, date=f"2026-11-{day}T16:30:00+00:00")
+        _git(repo, "commit", "-q", "-am", case.commit_message, date=f"2026-11-{day}T{COMMIT_TIME}")
         day += 1
     for path, old, new, message in later:
         apply_edit(repo, {"path": path, "old": old, "new": new})
-        _git(repo, "commit", "-q", "-am", message, date=f"2026-11-{day}T09:15:00+00:00")
+        _git(repo, "commit", "-q", "-am", message, date=f"2026-11-{day}T{COMMIT_TIME}")
 
     apply_upstream(upstream, list(case.mutations), seed=case.id)
     model = load_config(repo).embedding.model  # the model whose cache an outage case corrupts

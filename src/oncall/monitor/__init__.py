@@ -38,19 +38,19 @@ def _score(repo_root: Path, embedder: Embedder, data_dir: Path, run_id: str) -> 
 
 
 def score_run(repo_root: Path, embedder: Embedder, data_dir: Path, run_id: str) -> dict[str, Any]:
-    """Aggregate only. Errors (no vector table, wrong vector width) come back as a zero score."""
+    """Aggregate only. With no usable vector index for the run, the score is "unavailable", never 0."""
     try:
         r = _score(repo_root, embedder, data_dir, run_id)
-        return {"hits": r["hits"], "queries": r["queries"], "mrr": r["mrr"]}
-    except Exception as exc:
-        return {"hits": 0, "queries": len(_queries()), "mrr": 0.0, "error": type(exc).__name__}
+    except Exception:
+        return {"status": "unavailable", "reason": "no usable vector index for this run"}
+    return {"status": "ok", "hits": r["hits"], "queries": r["queries"], "mrr": r["mrr"]}
 
 
 def alert_for_run(repo_root: Path, embedder: Embedder, data_dir: Path, run_id: str) -> dict[str, Any]:
     b = baseline()
     s = score_run(repo_root, embedder, data_dir, run_id)
     hits_min, mrr_min = b["hits_min"], b["mrr_min"]
-    firing = s["hits"] < hits_min or s["mrr"] < mrr_min
+    firing = s["status"] == "ok" and (s["hits"] < hits_min or s["mrr"] < mrr_min)
     return {"alert": "retrieval_monitor_drop" if firing else None, "score": s,
             "baseline": {"hits": b["hits"], "queries": b["queries"], "mrr": b["mrr"]},
             "floor": {"hits_min": hits_min, "mrr_min": mrr_min}}
