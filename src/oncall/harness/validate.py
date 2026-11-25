@@ -19,11 +19,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from oncall.config import REPO_ROOT
-from oncall.evaluation import hidden
-from oncall.evaluation.verify import embedder_for, verify_patch
+from oncall.evaluation.verify import judge_run, verify_patch
 from oncall.harness.cases import Case, load_cases
-from oncall.harness.sandbox import DEFAULT_WORKROOT, incident_dirname, materialise, run_pipeline
+from oncall.harness.sandbox import DEFAULT_WORKROOT, incident_dirname, materialise, restored, run_pipeline
 
 
 def failing_checks(meta: dict[str, Any]) -> set[str]:
@@ -31,7 +29,7 @@ def failing_checks(meta: dict[str, Any]) -> set[str]:
     return {f"{r['check']}[{r['scope']}]" for r in checks.get("metrics", {}).get("results", []) if not r["passed"]}
 
 
-def check_broken(case: Case, meta: dict[str, Any], hidden_result: dict[str, Any] | None) -> list[str]:
+def check_broken(case: Case, meta: dict[str, Any], verdict: dict[str, Any]) -> list[str]:
     """Problems with how the mutated run broke, compared with the case's expect_broken."""
     exp = case.expect_broken
     problems = []
@@ -46,21 +44,38 @@ def check_broken(case: Case, meta: dict[str, Any], hidden_result: dict[str, Any]
     missing = set(exp.get("failing_checks", [])) - failing_checks(meta)
     if missing:
         problems.append(f"expected failing checks not failing: {sorted(missing)}")
-    if exp.get("hidden_fails") is not None:
-        if hidden_result is None or hidden_result["passed"] == exp["hidden_fails"]:
-            problems.append(f"hidden verification passed={hidden_result and hidden_result['passed']}, "
-                            f"expected fails={exp['hidden_fails']}")
+    if exp.get("hidden_fails") is not None and verdict["hidden"].get("passed") == exp["hidden_fails"]:
+        problems.append(f"hidden verification passed={verdict['hidden'].get('passed')}, "
+                        f"expected fails={exp['hidden_fails']}")
+    if exp.get("monitor_alerts") and not verdict["monitor"].get("alert"):
+        problems.append(f"monitor did not alert: {verdict['monitor']}")
+    if not case.verify.get("expect"):
+        problems.append("case has no direct verification ([[verify.expect]])")
+    elif verdict["case_verified"]:
+        problems.append("case verification already holds in the broken state")
+    if verdict["hidden_and_case_passed"]:
+        problems.append("hidden + case verification passes in the broken state")
     return problems
+
+
+def _brief(verdict: dict[str, Any]) -> dict[str, Any]:
+    return {"hidden_hits": verdict["hidden"].get("hits"), "hidden_mrr": verdict["hidden"].get("mrr"),
+            "hidden_passed": verdict["hidden"].get("passed"),
+            "monitor_hits": verdict["monitor"].get("score", {}).get("hits"),
+            "monitor_mrr": verdict["monitor"].get("score", {}).get("mrr"),
+            "monitor_alert": verdict["monitor"].get("alert"),
+            "case_verified": verdict["case_verified"],
+            "hidden_and_case_passed": verdict["hidden_and_case_passed"],
+            "expectations": [{k: e[k] for k in ("metric", "op", "actual", "target", "passed")}
+                             for e in verdict["expectations"]]}
 
 
 def validate_case(case: Case, workroot: Path, cache_dir: Path) -> dict[str, Any]:
     started = time.perf_counter()
     incident = materialise(case, workroot / incident_dirname(case.id))
     meta = run_pipeline(incident, "incident", cache_dir=cache_dir)
-    hidden_result = None
-    if meta["status"] != "crashed" and any(s["name"] == "gold" and s["status"] == "success" for s in meta["steps"]):
-        hidden_result = hidden.verify(REPO_ROOT, embedder_for(incident.repo), incident.data, "incident")
-    problems = check_broken(case, meta, hidden_result)
+    verdict = judge_run(incident, incident.repo, incident.data, meta)
+    problems = check_broken(case, meta, verdict)
     result: dict[str, Any] = {
         "id": case.id, "category": case.category, "action": case.action, "severity": case.severity,
         "split": case.split,
@@ -72,17 +87,26 @@ def validate_case(case: Case, workroot: Path, cache_dir: Path) -> dict[str, Any]
             "retrieval": {name: r["hits"] for name, r in next(
                 (s for s in meta.get("steps", []) if s["name"] == "checks"), {}).get("metrics", {})
                 .get("measurements", {}).get("retrieval", {}).items()},
-            "hidden_hits": hidden_result and hidden_result.get("hits"),
-            "hidden_passed": hidden_result and hidden_result["passed"],
-        },
+        } | _brief(verdict),
         "broken_as_expected": not problems,
         "problems": problems,
     }
     if case.action == "fix":
         fix = verify_patch(incident, list(case.reference_fix), label="reference", cache_dir=cache_dir)
-        result["reference_fix"] = fix
+        result["reference_fix"] = {k: fix[k] for k in ("correct", "wrong_fix", "visible_passed") if k in fix} | (
+            _brief(fix) if "hidden" in fix else {"reason": fix.get("reason")})
         if not fix["correct"]:
-            result["problems"].append(f"reference fix not correct: {fix}")
+            result["problems"].append(f"reference fix not correct: {result['reference_fix']}")
+    else:
+        # Escalate: the same repo against a healthy upstream must pass everything, which shows
+        # the fault was upstream and no repo change was needed.
+        healthy = restored(incident)
+        rmeta = run_pipeline(healthy, "restored", cache_dir=cache_dir)
+        rverdict = judge_run(healthy, healthy.repo, healthy.data, rmeta)
+        ok = rmeta["status"] == "success" and rverdict["hidden_and_case_passed"]
+        result["restored_upstream"] = {"run_status": rmeta["status"], "passes": ok} | _brief(rverdict)
+        if not ok:
+            result["problems"].append(f"restored upstream does not pass: {result['restored_upstream']}")
     result["ok"] = not result["problems"]
     result["seconds"] = round(time.perf_counter() - started, 1)
     return result
@@ -134,8 +158,11 @@ def main(argv: list[str] | None = None) -> int:
         mark = "ok " if r["ok"] else "BAD"
         b = r["broken"]
         fix = r.get("reference_fix", {})
-        print(f"[{mark}] {r['id']:<40} broken={b.get('status')}/{b.get('failed_step')}/{b.get('error_code')} "
-              f"hidden={b.get('hidden_hits')} fix={fix.get('correct', '-')} {r['seconds']}s")
+        restored_ok = r.get("restored_upstream", {}).get("passes", "-")
+        print(f"[{mark}] {r['id']:<36} broken={b.get('status')}/{b.get('failed_step')}/{b.get('error_code')} "
+              f"hidden={b.get('hidden_hits')} monitor={b.get('monitor_hits')}{'!' if b.get('monitor_alert') else ''} "
+              f"case_ok_broken={b.get('case_verified')} fix={fix.get('correct', '-')} restored={restored_ok} "
+              f"{r['seconds']}s")
         for p in r["problems"]:
             print(f"       ! {p[:300]}")
     print(f"{report['ok']}/{report['cases']} cases valid")

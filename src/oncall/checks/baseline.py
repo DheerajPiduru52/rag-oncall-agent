@@ -39,6 +39,9 @@ RULES = {
     "chunk_chars_max": "baseline x 1.25, rounded up",
     "retrieval.fixture": "per set: hits >= baseline hits - 1; MRR >= baseline MRR - 1/queries",
     "retrieval.live": "per set: hits >= baseline hits - floor(0.15 x queries); MRR >= baseline MRR - 0.15",
+    "page_length.fixture": "per source: share of pages whose chars are within [0.8, 1.25] x their baseline chars "
+                           ">= 0.9",
+    "page_length.live": "per source: share of pages whose chars are within [0.5, 2.0] x their baseline chars >= 0.9",
 }
 REASONS = {
     "retrieval.fixture": "Fixture runs (eval, sandbox) use the committed corpus and are deterministic, "
@@ -46,6 +49,9 @@ REASONS = {
     "retrieval.live": "Live runs fetch current upstream docs, which change; a wider margin "
                       "(3 of 20 standard, 1 of 10 hard) avoids paging on small upstream edits. "
                       "A larger drift is a real incident to escalate, and may call for a human re-baseline.",
+    "page_length": "extraction_yield only asks whether a page produced >= min_doc_chars; a page whose content "
+                   "vanished can still yield a few hundred characters of navigation. Comparing each page with "
+                   "its own baseline length catches that. Live docs are edited upstream, so the live band is wider.",
 }
 
 
@@ -69,6 +75,10 @@ def derive(m: dict[str, Any]) -> dict[str, Any]:
                                "max": round(m["chunk_chars_median"] * 1.5, 1)},
         "chunk_chars_max": math.ceil(m["chunk_chars_max"] * 1.25),
         "retrieval": retrieval,
+        "page_length": {
+            "fixture": {"band": [0.8, 1.25], "ok_share_min": {s: 0.9 for s in m["per_source"]}},
+            "live": {"band": [0.5, 2.0], "ok_share_min": {s: 0.9 for s in m["per_source"]}},
+        },
     }
 
 

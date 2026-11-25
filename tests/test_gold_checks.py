@@ -111,7 +111,7 @@ def test_check_results_are_stored_in_duckdb(tmp_path):
     con = duckdb.connect(str(tmp_path / "data" / "pipeline.duckdb"))
     rows = con.execute('select "check", scope, passed from check_results where run_id = ?', ["stored"]).fetchall()
     con.close()
-    assert ("extraction_yield", "trafilatura", True) in rows and len(rows) == 18  # 6 per-source + 8 global + 2 sets x (hits, MRR)
+    assert ("extraction_yield", "trafilatura", True) in rows and len(rows) == 21  # 6 per-source + 8 global + 3 page-length + 2 sets x (hits, MRR)
 
 
 # ------------------------------------------------------------ gold failures
@@ -150,16 +150,18 @@ def test_missing_thresholds_records_measurements(tmp_path):
 
 
 def test_evaluate_boundaries():
-    t = {"thresholds": baseline.derive({
+    base_pages = {"u1": {"source": "a", "chars": 1000}}
+    t = {"baseline": {"per_page": base_pages}, "thresholds": baseline.derive({
         "per_source": {"a": {"fetch_ratio": 1.0, "extraction_yield": 1.0}},
         "chars_total": 1000, "chunks": 100, "chunk_chars_min": 10, "chunk_chars_median": 500,
         "chunk_chars_max": 1000,
         "retrieval": {"standard": {"hits": 20, "queries": 20, "mrr": 1.0},
-                      "hard": {"hits": 5, "queries": 10, "mrr": 0.4}}})}
+                      "hard": {"hits": 5, "queries": 10, "mrr": 0.4}}, "per_page": base_pages})}
     m = {"per_source": {"a": {"fetch_ratio": 0.9, "extraction_yield": 0.89}},
          "chars_total": 750, "chunks": 125, "chunk_chars_min": 1, "chunk_chars_median": 250,
          "chunk_chars_max": 1250,
-         "retrieval": {"standard": {"hits": 19, "mrr": 0.95}, "hard": {"hits": 3, "mrr": 0.4}}}
+         "retrieval": {"standard": {"hits": 19, "mrr": 0.95}, "hard": {"hits": 3, "mrr": 0.4}},
+         "per_page": {"u1": {"source": "a", "chars": 790}}}  # 0.79 x baseline: below the 0.8 fixture band
     results = {(r["check"], r["scope"], r["op"]): r["passed"] for r in health.evaluate(m, t)}
     assert results[("fetch_ratio", "a", ">=")] is True          # exactly at the floor passes
     assert results[("extraction_yield", "a", ">=")] is False    # just below fails
@@ -169,6 +171,9 @@ def test_evaluate_boundaries():
     assert results[("retrieval_hits", "standard", ">=")] is True   # 19 = 20 - 1, the fixture margin
     assert results[("retrieval_mrr", "standard", ">=")] is True    # 0.95 = 1.0 - 1/20
     assert results[("retrieval_hits", "hard", ">=")] is False      # 3 < 5 - 1
+    assert results[("page_length_ok", "a", ">=")] is False         # 790 < 0.8 x 1000 in fixture mode
+    live = {(r["check"], r["scope"], r["op"]): r["passed"] for r in health.evaluate(m, t, "live")}
+    assert live[("page_length_ok", "a", ">=")] is True             # within the looser live band [0.5, 2.0]
 
 
 def test_baseline_refuses_a_run_with_a_failed_step(tmp_path):

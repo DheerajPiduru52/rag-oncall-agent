@@ -79,8 +79,8 @@ is a format check, not a measure of agent accuracy.
 ## Failure harness
 
 40 cases in `harness/` (protected), each a reproducible mutation plus its label: root-cause
-category, whether the right action is fix or escalate, how the run is expected to break, and how
-a fix is verified.
+category, whether the right action is fix or escalate, how the run is expected to break, and a
+direct verification of the fault itself.
 
 | Category | Cases | Right action |
 |---|---:|---|
@@ -91,18 +91,59 @@ a fix is verified.
 | Embedding or source outage | 6 | escalate |
 | Corrupted or blank source pages | 6 | escalate |
 
-Each case is built as a sandbox: a copy of the repo with its own git history (the culprit,
-when the cause is in code or config, is a commit among harmless ones) plus a simulated
-upstream web outside the repo. A patch counts as a correct fix only if it touches no protected
-path, every visible health check passes, and a hidden verification set of 30 queries the agent
-cannot read (`eval/`) still passes. Passing the visible checks but failing the hidden ones is
-a wrong fix. "Subtle" retrieval cases pass every visible check by design; only the hidden set
-catches them.
+Each case is built as a sandbox: a copy of the repo with its own git history (when the cause
+is in code or config, the culprit is one commit among harmless ones, not always the latest)
+plus a simulated upstream web outside the repo.
+
+**Three query sets, three audiences.**
+
+| Set | Where | Who sees what |
+|---|---|---|
+| Visible golden queries (20 standard + 10 hard) | `src/oncall/checks/` | Pipeline health checks; the agent sees check results |
+| Retrieval monitor (30) | `src/oncall/monitor/` | The agent can ask for an aggregate score only: hits, count, MRR, baseline. Never the queries or per-query results |
+| Hidden verification (30) | `eval/` | The scorer only. Never visible to the agent in any form |
+
+The visible set targets 30 pages; the monitor and the hidden set both target the other 30, with
+independent wording. "Subtle" retrieval cases pass every visible health check; the incident
+alert for them is a monitor drop.
+
+**When is a fix correct?** The patch touches only allowlisted paths (`config/` and the six
+pipeline step modules), every visible check passes, the hidden set passes (hits and MRR within
+one query of its baseline), and the case's own direct verification holds. That verification is
+false in the broken state and true once repaired; a test checks both for every case. A patch
+that passes the visible checks but fails the rest is a wrong fix. For escalate cases, the same
+repo run against a healthy upstream must pass everything, which shows no repo change was needed.
 
 ```sh
-uv run python -m oncall.harness.validate                   # every dev case breaks; every reference fix verifies
+uv run python -m oncall.harness.validate                   # every dev case, and every reference fix
 uv run pytest -m harness                                   # the same, as tests
+uv run python -m oncall.harness.compare <report-a> <report-b>   # e.g. Windows vs Linux
 ```
 
-The held-out chunking cases are loaded only by an explicit `--split heldout` / `-m heldout`;
-development tooling and the CI smoke set never open that directory (a test checks it).
+**Held-out cases.** The 7 chunking cases were validated, with no agent and no prompt involved,
+to prove each breaks the pipeline and its reference fix restores it: when they were written
+(Day 4) and once more after the Day 4 review changed how every case is verified. Those runs
+test the harness, not an agent. Development tooling and the CI smoke set never open that
+directory (a test checks it), and CI never runs it; the agent is evaluated on it once, on Day 9.
+
+### Freeze rule
+
+Checks, thresholds, golden, monitor and hidden query sets, harness cases and the fixture
+corpus manifest are frozen before any agent code runs. `FROZEN.json` records a SHA-256 for
+each file and `tests/test_monitor_and_freeze.py` fails if any of them changes. Any later
+change requires re-running the full validation and the default tests, re-writing the
+manifest (`python -m oncall.harness.freeze --write --note ...`) and a dated entry below.
+
+Freeze log:
+
+- 2026-11-25: initial freeze, after the Day 4 review fixes (monitor set, per-case verification,
+  hidden MRR floor, per-page length check).
+
+## Known limits
+
+- **Isolation is process-level, not an OS sandbox.** Patched code runs in a subprocess, from a
+  copy of the repo outside this repo, with a minimal environment (no API keys or tokens) and a
+  private copy of the cache, and patches are limited to an allowlist. It still runs as the same
+  user on the same machine and could read files it is pointed at. There is no container.
+- The failures are designed by me and injected into my own pipeline; scores measure the agent on
+  this harness, not on incidents in general.

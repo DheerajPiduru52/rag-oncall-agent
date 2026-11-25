@@ -80,11 +80,14 @@ def measure(ctx: RunContext, config: Config, store: Store, embedder: Embedder, d
         }
         for p in pages
     }
+    per_page = {r["url"]: {"source": r["source"], "chars": r["chars"]} for r in store.query(
+        "SELECT url, source, chars FROM silver_docs WHERE run_id = ? ORDER BY url", [run_id])}
     golden = load_golden(root)
     settings = golden["settings"]
     queries = golden_queries(root)
     return {
         "per_source": per_source,
+        "per_page": per_page,
         "chars_total": int(sum(d["chars"] or 0 for d in docs)),
         "chunks": len(sizes),
         "chunk_chars_min": min(sizes) if sizes else 0,
@@ -127,6 +130,18 @@ def evaluate(m: dict[str, Any], t: dict[str, Any], mode: str = "fixture") -> lis
         _check("chunk_chars_max", m["chunk_chars_max"], "<=", th["chunk_chars_max"]),
     ]
     retrieval_mode = "fixture" if mode != "live" else "live"
+    # Per page: is each page's extracted length near its baseline length? A page that falls
+    # back to navigation text passes extraction_yield but fails here.
+    pl = th["page_length"][retrieval_mode]
+    lo, hi = pl["band"]
+    base_pages = t["baseline"]["per_page"]
+    run_pages = m.get("per_page", {})
+    for source in sorted(set(pl["ok_share_min"]) | {p["source"] for p in run_pages.values()}):
+        urls = [u for u, p in base_pages.items() if p["source"] == source]
+        ok = sum(1 for u in urls if u in run_pages
+                 and lo * base_pages[u]["chars"] <= run_pages[u]["chars"] <= hi * base_pages[u]["chars"])
+        share = round(ok / len(urls), 4) if urls else 0.0
+        results.append(_check("page_length_ok", share, ">=", pl["ok_share_min"].get(source, 1.01), source))
     for name in QUERY_SETS:
         floors = th["retrieval"][name][retrieval_mode]
         r = m["retrieval"][name]

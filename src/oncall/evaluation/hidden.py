@@ -4,8 +4,9 @@ The 30 queries in eval/hidden_queries.toml are scored against a finished run's L
 table with the same embedding model that run was configured with (read from that run's
 own config), so a patch that changes the model or the vectors is judged on what it built.
 
-A run passes hidden verification when it loses at most one hidden query against the
-recorded hidden baseline (eval/hidden_baseline.json); fixture runs are deterministic.
+A run passes hidden verification when it loses at most one hidden query and at most 1/n of
+MRR against the recorded hidden baseline (eval/hidden_baseline.json); fixture runs are
+deterministic.
 """
 
 from __future__ import annotations
@@ -40,9 +41,10 @@ def record_baseline(repo_root: Path, embedder: Embedder, data_dir: Path, run_id:
     doc = {
         "baseline_run_id": run_id,
         "model": embedder.name,
-        "rule": f"pass when hits >= baseline hits - {MARGIN_QUERIES}",
+        "rule": f"pass when hits >= baseline hits - {MARGIN_QUERIES} and MRR >= baseline MRR - 1/{result['queries']}",
         "baseline": result,
         "hits_min": result["hits"] - MARGIN_QUERIES,
+        "mrr_min": round(result["mrr"] - 1 / result["queries"], 4),
     }
     baseline_path(repo_root).write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8", newline="\n")
     return doc
@@ -54,7 +56,9 @@ def verify(repo_root: Path, embedder: Embedder, data_dir: Path, run_id: str) -> 
     try:
         result = score(repo_root, embedder, data_dir, run_id)
     except Exception as exc:
-        return {"passed": False, "error": f"{type(exc).__name__}: {exc}"[:500], "hits_min": base["hits_min"]}
-    return {"passed": result["hits"] >= base["hits_min"], "hits": result["hits"], "queries": result["queries"],
-            "mrr": result["mrr"], "hits_min": base["hits_min"], "baseline_hits": base["baseline"]["hits"],
+        return {"passed": False, "error": f"{type(exc).__name__}: {exc}"[:500], "hits_min": base["hits_min"],
+                "mrr_min": base["mrr_min"]}
+    passed = result["hits"] >= base["hits_min"] and (result["mrr"] or 0.0) >= base["mrr_min"]
+    return {"passed": passed, "hits": result["hits"], "queries": result["queries"], "mrr": result["mrr"],
+            "hits_min": base["hits_min"], "mrr_min": base["mrr_min"], "baseline_hits": base["baseline"]["hits"],
             "per_query": result["per_query"]}

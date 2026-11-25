@@ -39,8 +39,8 @@ from oncall.config import REPO_ROOT, load_config
 from oncall.harness.cases import Case
 from oncall.harness.mutations import apply_edit, apply_upstream
 
-EXCLUDE_FROM_SANDBOX = ("eval/", "harness/", "src/oncall/harness/", "src/oncall/evaluation/", "tests/",
-                        "results/")
+EXCLUDE_FROM_SANDBOX = ("eval/", "harness/", "src/oncall/harness/", "src/oncall/evaluation/", "src/oncall/monitor/",
+                        "tests/", "results/")
 CORPUS = Path("harness") / "fixtures" / "corpus"
 DEFAULT_WORKROOT = Path(tempfile.gettempdir()) / "oncall-incidents"
 GIT_ENV = {"GIT_AUTHOR_NAME": "pipeline-dev", "GIT_AUTHOR_EMAIL": "dev@example.invalid",
@@ -235,6 +235,19 @@ def materialise(case: Case, workdir: Path | None = None, root: Path = REPO_ROOT)
         if m["op"] == "env":
             env |= {k: _resolve_env(v, workdir, model) for k, v in m["vars"].items()}
     return Incident(case, workdir, repo, upstream, data, env)
+
+
+def restored(incident: Incident, root: Path = REPO_ROOT) -> Incident:
+    """The same incident repo against a healthy upstream and environment (the upstream recovered)."""
+    upstream = incident.workdir / "upstream-restored"
+    if upstream.exists():
+        remove_tree(upstream)
+    shutil.copytree(root / CORPUS, upstream, ignore=shutil.ignore_patterns("NOTICE.md"))
+    data = incident.workdir / "data-restored"
+    if data.exists():
+        remove_tree(data)
+    data.mkdir(parents=True)
+    return Incident(incident.case, incident.workdir, incident.repo, upstream, data, {})
 
 
 _PASS_THROUGH = ("PATH", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "TMPDIR",
