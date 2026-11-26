@@ -231,9 +231,10 @@ took 282 to 757 s and 10 to 20 turns.
 Tuning iterations (all 16 tuning cases, one trial each; at most 3 iterations, see `PROTOCOL.md`).
 These are results on the set the prompt is developed on, not agent accuracy:
 
-| iteration | run | prompt | diagnosis | action | fixed | wrong fixes | correct escalations | caps hit | turns (median) | tokens (median) |
-|---|---|---|---|---|---|---|---|---|---|---|
-| 1 | 20261126T150450Z | v4 | 15 of 16 | 12 of 16 | 6 of 10 | 0 | 6 of 6 | turns: 1 | 19 | 201,971 |
+| iteration | run | prompt | diagnosis | action | fixed | handoffs | unneeded escalations | wrong fixes | correct escalations | caps hit | turns (median) | tokens (median) |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 20261126T150450Z | v4 | 15 of 16 | 12 of 16 | 6 of 10 | n/a (no handoff action) | 3 of 10 | 0 | 6 of 6 | turns: 1 | 19 | 201,971 |
+| 2 | 20261126T165058Z | v5 | 12 of 16 | 12 of 16 | 7 of 10 | 0 of 10 | 2 of 10 | 0 | 5 of 6 | turns: 2 | 19 | 252,805 |
 
 In iteration 1 every failure was an HTML case: three were escalated with the right category and
 html-01 ended at the turn cap; none of the four made a sandbox run. In the transcripts the right
