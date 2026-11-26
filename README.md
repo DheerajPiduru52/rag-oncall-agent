@@ -247,6 +247,9 @@ These are results on the set the prompt is developed on, not agent accuracy:
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | 1 | 20261126T150450Z | v4 | 15 of 16 | 12 of 16 | 6 of 10 | n/a (no handoff action) | 3 of 10 | 0 | 6 of 6 | turns: 1 | 19 | 201,971 |
 | 2 | 20261126T165058Z | v5 | 12 of 16 | 12 of 16 | 7 of 10 | 0 of 10 | 2 of 10 | 0 | 5 of 6 | turns: 2 | 19 | 252,805 |
+| 3, trial 1 | 20261126T185130Z | v6 | 13 of 16 | 13 of 16 | 7 of 10 | 0 of 10 | 2 of 10 | 0 | 6 of 6 | none | 17 | 310,976 |
+| 3, trial 2 | 20261126T195714Z | v6 | 14 of 16 | 13 of 16 | 8 of 10 | 1 of 10 | 0 of 10 | 0 | 5 of 6 | none | 12.5 | 189,403 |
+| selection, v4 trial 2 | 20261126T205918Z | v4 | 12 of 16 | 11 of 16 | 5 of 10 | n/a (no handoff action) | 3 of 10 | 0 | 6 of 6 | turns: 2 | 19 | 207,024 |
 
 In iteration 1 every failure was an HTML case: three were escalated with the right category and
 html-01 ended at the turn cap; none of the four made a sandbox run. In the transcripts the right
@@ -267,6 +270,17 @@ fell on the last turn. v6 (iteration 3, the last) is structural: phases in the g
 without a sandbox requirement, a 16,384-token reply limit, pointers for repeated lookups, no
 trimming, notes or markers, and no pacing prose. The final agent is v4 or v6 by the selection rule
 in `PROTOCOL.md`, over 2 tuning trials each.
+
+Selection (tuning set only): mean fix rate v4 0.55 (6 and 5 of 10), v6 0.75 (7 and 8 of 10); both
+had zero wrong fixes in both trials, so the rule selects v6. The same v4 code scored 15 and 12 of
+16 on diagnosis in its two trials, so one-trial differences of this size are within run-to-run
+variation. v6 costs more tokens: mean 289,400 and 259,069 per incident against 185,177 and 197,543
+for v4, and a median of about 15,000 to 16,000 prompt tokens per request (max 49,269) against v4's
+10,291. Known v6 weaknesses, recorded and not changed: in trial 1 the model ignored the forced
+tool on 10 of 34 forced turns (0 of 26 in trial 2), and the graph ran the lookups it called
+instead (html-07 kept reading for 7 turns after committing an escalate category); html-06 ended
+with an invalid report in both trials; 9 of the 13 rejected reports had a summary over 1,500
+characters. The prompt is not final until the project owner says so in writing.
 
 ## Failure harness
 
