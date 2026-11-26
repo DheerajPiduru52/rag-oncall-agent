@@ -19,7 +19,9 @@ POLICY = tomllib.loads(POLICY_FILE.read_text(encoding="utf-8"))
 # Same order as the harness enum; tests/test_agent.py checks they agree.
 CATEGORY_DEFINITIONS: dict[str, str] = dict(POLICY["categories"])
 CATEGORIES = tuple(CATEGORY_DEFINITIONS)
-ACTIONS = ("fix", "escalate")
+# fix: a patch from a passing sandbox run. escalate: a problem outside the repository.
+# handoff: a fix category for which no tested patch passed (needs at least one sandbox run).
+ACTIONS = ("fix", "escalate", "handoff")
 # Operating policy (stated in the prompt and the README): the last two categories are outside the
 # repository and always escalated; the other four are fixed in it.
 ESCALATE_CATEGORIES = ("upstream_outage", "corrupted_source")
@@ -29,7 +31,7 @@ MAX_EVIDENCE = 8
 MAX_QUOTE_CHARS = 300
 MIN_QUOTE_CHARS = 12  # after collapsing whitespace: "{" or "error" cites nothing
 MAX_SUMMARY_CHARS = 1500
-MIN_CONSIDERED_CHARS = 40
+MIN_CONSIDERED_CHARS = 40  # stated in the prompt and the schema
 SUBMIT_TOOL_NAME = "submit_report"
 EVIDENCE_TOOL_NAME = "record_evidence"
 
@@ -52,6 +54,27 @@ EVIDENCE_TOOL = {
     },
 }
 
+NOTES_TOOL_NAME = "update_notes"
+MAX_NOTES_CHARS = 2000
+NOTES_TOOL = {
+    "type": "function",
+    "function": {
+        "name": NOTES_TOOL_NAME,
+        "description": "Replace your working notes. They are shown to you in full every turn and are never "
+                       "trimmed: record the facts you have established (file names, values, line numbers, what "
+                       "a result showed) so you do not need to request a result again.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "notes": {"type": "string", "maxLength": MAX_NOTES_CHARS,
+                          "description": f"the full notes (at most {MAX_NOTES_CHARS} characters); this replaces "
+                                         "the previous notes, so keep what still matters"},
+            },
+            "required": ["notes"],
+        },
+    },
+}
+
 SUBMIT_TOOL = {
     "type": "function",
     "function": {
@@ -64,7 +87,7 @@ SUBMIT_TOOL = {
                 "action": {"type": "string", "enum": list(ACTIONS)},
                 "patch_run_id": {"type": ["string", "null"],
                                  "description": "fix: the sandbox run id (e.g. sbx-001) whose patch you propose; "
-                                                "escalate: null"},
+                                                "escalate and handoff: null"},
                 "evidence": {
                     "type": "array", "minItems": 1, "maxItems": MAX_EVIDENCE,
                     "items": {"type": "object", "properties": {
@@ -77,7 +100,11 @@ SUBMIT_TOOL = {
                 "repo_changes_considered": {
                     "type": ["string", "null"], "maxLength": MAX_SUMMARY_CHARS,
                     "description": "escalate (required): which changes inside this repo you considered and why "
-                                   "none of them can restore the pipeline; fix: null"},
+                                   "none of them can restore the pipeline (at least 40 characters); fix and handoff: null"},
+                "attempts": {
+                    "type": ["string", "null"], "maxLength": MAX_SUMMARY_CHARS,
+                    "description": "handoff (required): what you tried in the sandbox (name the run ids) and "
+                                   "why it did not hold (at least 40 characters); fix and escalate: null"},
             },
             "required": ["category", "action", "patch_run_id", "evidence", "summary"],
         },
@@ -98,6 +125,7 @@ class ToolRecord:
     outputs: dict[str, str] = field(default_factory=dict)  # result label (t1, t2, ...) -> output text
     sandbox_runs: dict[str, SandboxRun] = field(default_factory=dict)
     kept: list[dict[str, str]] = field(default_factory=list)  # quotes kept with record_evidence
+    notes: str = ""  # the agent's working notes (update_notes), shown in full every turn
 
 
 def _norm(text: str) -> str:
@@ -154,8 +182,9 @@ def validate(report: dict[str, Any], seen: ToolRecord) -> list[str]:
     if category not in CATEGORIES:
         problems.append(f"category must be one of {list(CATEGORIES)}, got {category!r}")
     if action not in ACTIONS:
-        problems.append(f"action must be 'fix' or 'escalate', got {action!r}")
+        problems.append(f"action must be one of {list(ACTIONS)}, got {action!r}")
     run_id = report.get("patch_run_id")
+    tested = len(seen.sandbox_runs)
     if action == "fix":
         run = seen.sandbox_runs.get(run_id) if isinstance(run_id, str) else None
         if run is None:
@@ -163,17 +192,30 @@ def validate(report: dict[str, Any], seen: ToolRecord) -> list[str]:
                             f"{sorted(seen.sandbox_runs)}, got {run_id!r}")
         elif run.status != "success":
             problems.append(f"sandbox run {run_id} did not succeed (status {run.status!r}); a fix must be tested")
-    elif action == "escalate" and run_id not in (None, ""):
-        problems.append("escalate takes patch_run_id null")
+    elif action in ("escalate", "handoff") and run_id not in (None, ""):
+        problems.append(f"{action} takes patch_run_id null")
+    # operating policy: the two outside categories are escalated; the four fix categories end in a
+    # tested fix, or in a handoff after at least one sandbox run
     if action == "escalate" and category in FIX_CATEGORIES:
-        problems.append(f"operating policy: {category} is fixed in the repository, not escalated; only "
-                        f"{' or '.join(ESCALATE_CATEGORIES)} may be escalated")
+        problems.append(f"operating policy: {category} is fixed in the repository, so it is not escalated; "
+                        + ("no patch has passed, so report action handoff with what you tried"
+                           if tested else "test a patch with run_pipeline_sandbox first"))
+    if action == "handoff" and category in ESCALATE_CATEGORIES:
+        problems.append(f"handoff is for the categories fixed in the repository; {category} is escalated")
+    elif action == "handoff" and not tested:
+        problems.append("handoff needs at least one sandbox run: test a patch with run_pipeline_sandbox first")
     considered = report.get("repo_changes_considered")
     if action == "escalate" and (not isinstance(considered, str) or len(considered.strip()) < MIN_CONSIDERED_CHARS):
         problems.append("escalate needs repo_changes_considered: the changes inside this repo you considered "
                         f"and why none can restore the pipeline (at least {MIN_CONSIDERED_CHARS} characters)")
-    elif action == "fix" and considered not in (None, ""):
-        problems.append("fix takes repo_changes_considered null")
+    elif action in ("fix", "handoff") and considered not in (None, ""):
+        problems.append(f"{action} takes repo_changes_considered null")
+    attempts = report.get("attempts")
+    if action == "handoff" and (not isinstance(attempts, str) or len(attempts.strip()) < MIN_CONSIDERED_CHARS):
+        problems.append("handoff needs attempts: what you tried in the sandbox and why it did not hold "
+                        f"(at least {MIN_CONSIDERED_CHARS} characters)")
+    elif action in ("fix", "escalate") and attempts not in (None, ""):
+        problems.append(f"{action} takes attempts null")
     evidence = report.get("evidence")
     if not isinstance(evidence, list) or not 1 <= len(evidence) <= MAX_EVIDENCE:
         problems.append(f"evidence must be a list of 1 to {MAX_EVIDENCE} items")

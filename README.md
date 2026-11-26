@@ -153,16 +153,22 @@ for the final runs is pre-registered in [`PROTOCOL.md`](PROTOCOL.md) (frozen).
   categories are escalate categories, so the borderline does not change the correct action.
 - **Operating policy.** html_structure_change, embedding_dimension_mismatch, chunking_config and
   retrieval_quality_drop are fixed in the repository; upstream_outage and corrupted_source are
-  always escalated. The prompt states this, so action accuracy follows category accuracy. From
-  v5 the report validation also enforces it: an escalation whose category is one of the four fix
-  categories is rejected (with the usual single retry).
+  always escalated. The prompt states this. From v5 the report has three actions and validation
+  enforces the policy: `fix` (a patch from a passing sandbox run), `escalate` (accepted only for
+  the two escalate categories) and `handoff` (a fix category for which no patch passed; accepted
+  only after at least one sandbox run, and it must say what was tried and why it did not hold).
+  An escalation of a fix category, or a handoff with no sandbox run, is rejected with the usual
+  single retry. A fix proposed for an escalate category still passes validation and is scored as a
+  wrong fix. A handoff is its own outcome: not fixed, a wrong action, and its diagnosis scored on
+  its merits. Apart from handoffs, action accuracy follows category accuracy.
 - **What the prompts contain** (`src/oncall/agent/prompts.py`, version v5, with its change log):
   a short description of the pipeline and of the virtual paths; a general investigation method
   (read the alert, gather evidence from runs, logs, checks, the monitor, the code and recent
   commits, separate symptoms from causes, decide whether the cause is inside the repository or
-  outside it, test a minimal patch in the sandbox and confirm checks and monitor, otherwise
-  escalate after listing the repo changes considered); general budget guidance (plan before
-  browsing, read each file once, keep evidence with `record_evidence`; once a hypothesis explains
+  outside it, test a minimal patch in the sandbox and confirm checks and monitor, hand off if no
+  patch passes, escalate a cause outside the repository after listing the repo changes
+  considered); general budget guidance (plan before browsing, read each file once, keep evidence
+  with `record_evidence` and facts in working notes with `update_notes`; once a hypothesis explains
   the evidence, test it: for a fix category make the first sandbox run by about the halfway turn and
   keep turns for a second attempt and the report, for an escalate category submit as soon as the
   evidence is sufficient; turns and sandbox runs are separate budgets; submit before the last
@@ -170,11 +176,12 @@ for the final runs is pre-registered in [`PROTOCOL.md`](PROTOCOL.md) (frozen).
   contain no per-category fix recipes and nothing about any particular case or failure mechanism
   (`tests/test_agent.py` checks for case ids and mechanism words).
 - **Structured report.** The agent finishes with `submit_report`: category (fixed enum), action
-  (fix or escalate), `patch_run_id` (the sandbox run whose patch is the fix; it must have
+  (fix, escalate or handoff), `patch_run_id` (the sandbox run whose patch is the fix; it must have
   succeeded, and the patch is taken from that run, not retyped), 1 to 8 evidence items (the
   `[ref tN]` label of an earlier tool result plus a 12 to 300 character quote that must appear in
   that result), `repo_changes_considered` (required for an escalation: the changes inside the repo
-  considered and why none can restore the pipeline) and a summary. An invalid report gets one retry
+  considered and why none can restore the pipeline), `attempts` (required for a handoff: what was
+  tried in the sandbox and why it did not hold) and a summary. An invalid report gets one retry
   with the problems listed; a second invalid report ends the incident as `invalid_output`. If the
   invalid report came on the last allowed turn, there is no turn left for the retry and the outcome
   is `cap_reached` (turns).
@@ -186,9 +193,12 @@ for the final runs is pre-registered in [`PROTOCOL.md`](PROTOCOL.md) (frozen).
   and how many sandbox runs it has used and has left.
   Time spent in model-request retries (failed attempts and backoff waits) is recorded separately
   from model latency.
-- **Context management.** Tool results older than 3 turns are sent to the model as a 300-character
-  preview (the full text stays in the record and is what evidence is checked against). Quotes kept
-  with `record_evidence` are repeated in the status message every turn. An identical repeat of an
+- **Context management.** Tool results older than 3 turns are sent to the model shortened: a marker
+  naming the call and its arguments, its `[ref tN]`, the turn it was read in full and that asking
+  again returns the same text, then a 300-character preview. The full text stays in the record and
+  is what evidence is checked against. Quotes kept with `record_evidence` and the agent's working
+  notes (`update_notes`, up to 2000 characters, replaced on each update) are repeated in full in
+  the status message every turn and are never shortened. An identical repeat of an
   earlier lookup is answered from the earlier result without calling the tool (cleared after each
   sandbox run).
 - **Provider failures.** An incident ended by the model provider (HTTP error, quota limit or
@@ -229,7 +239,12 @@ In iteration 1 every failure was an HTML case: three were escalated with the rig
 html-01 ended at the turn cap; none of the four made a sandbox run. In the transcripts the right
 hypothesis appeared around turn 7 and the cause was confirmed by turns 11 to 14, after which the
 agent kept reading (escalations too: corrupt-02 read its decisive evidence at turn 13 and submitted
-at turn 19). v5 addresses pacing and enforces the operating policy in validation.
+at turn 19). The agent also re-requested results after they were shortened (html-08 read the
+extraction code three times). v5 addresses pacing, separates the turn and sandbox budgets in the
+status message, adds the handoff action and enforces the operating policy in validation, and marks
+shortened results and adds working notes. A first draft of v5 was run for 2 incidents and stopped
+when v5 was amended; those 2 incidents are kept in `results/agent/stopped-v5-draft-20261126T162616Z`
+and are not counted or reported.
 
 ## Failure harness
 
@@ -309,7 +324,8 @@ Freeze log:
   against all 40 labels (no agent involved); all 40 fit. No case, check, threshold or query set
   changed.
 - 2026-11-26: `PROTOCOL.md` now limits prompt tuning to at most 3 iterations (full 16-case
-  tuning runs; v4 was iteration 1, v5 is iteration 2), added before the v5 run. No case, check,
+  tuning runs; v4 was iteration 1, v5 is iteration 2), and defines the three report actions (fix,
+  escalate, handoff) and the handoff metric, before the v5 run. No case, check,
   threshold, query set, category definition or cap changed. Re-validated: dev harness and the
   default tests.
 

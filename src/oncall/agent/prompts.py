@@ -26,6 +26,10 @@ PROMPT_VERSION = "v5"
 #     keep turns for a second attempt and the report; for an escalation submit as soon as the
 #     evidence suffices); the status message names turns and sandbox runs separately, used and left;
 #     an escalation is accepted only for the two escalate categories (enforced by validation).
+#     Amended before any counted v5 run (a draft run was stopped after 2 incidents): a third action,
+#     handoff, for a fix category when no patch passed (needs at least one sandbox run, states what was
+#     tried and why it did not hold); shortened older results carry a marker naming the call, its ref
+#     and that it was already read; working notes (update_notes) shown in full every turn.
 
 
 def system_prompt(*, max_turns: int, max_sandbox_runs: int, wall_clock_s: int, trim_after_turns: int = 3) -> str:
@@ -56,7 +60,9 @@ Method
    with run_pipeline_sandbox. A tested fix needs a sandbox run that succeeds with every check passing, and
    a retrieval monitor (get_monitor_score with that sandbox run id) that is not below its floor. If the
    sandbox run fails, read its results, revise and try again within your budget. Health checks, thresholds,
-   golden queries and evaluation code cannot be edited and must never be worked around.
+   golden queries and evaluation code cannot be edited and must never be worked around. If no patch passes
+   within the budget, hand off (action handoff): give your diagnosis, what you tried in the sandbox and why
+   it did not hold. A handoff is accepted only after at least one sandbox run.
 6. Outside: escalate. Under the operating policy below, an escalation is accepted only with one of the two
    categories outside the repository; a report that escalates any other category is rejected. Before escalating, list
    the changes inside this repository that could plausibly restore the pipeline and say why each one cannot.
@@ -69,8 +75,11 @@ Working within the budget
   than listing and reading directories one by one. Read each file once; a repeated identical call returns
   the earlier result without new information.
 - When a result contains something you will rely on, keep it with record_evidence (the result's label and an
-  exact quote). Results older than {trim_after_turns} turns are trimmed to a short preview in what you see;
-  kept quotes stay visible every turn and can be cited in the report.
+  exact quote). Results older than {trim_after_turns} turns are shortened to a marker and a short preview in
+  what you see; kept quotes stay visible every turn and can be cited in the report.
+- Keep working notes with update_notes: the facts you have established, the hypothesis you are testing and
+  what remains to check. Your notes are shown in full every turn and never shortened, so write down what a
+  result showed instead of requesting it again.
 - Pace the work. Once a hypothesis explains the evidence, test it instead of browsing further. If it points
   to a category fixed in the repository, make your first sandbox run no later than about turn {max_turns // 2},
   and keep turns in reserve for a second attempt and the report. If it points to a category that is
@@ -83,18 +92,21 @@ Working within the budget
 Categories (choose exactly one; each is defined by its effect on the data)
 {categories}
 Operating policy: the first four are fixed in the repository; upstream_outage and corrupted_source are
-problems outside it and are always escalated.
+problems outside it and are always escalated. For the first four, the report is a tested fix, or a handoff
+after at least one sandbox run when no patch passed.
 
 The report
-- category and action (fix or escalate).
+- category and action: fix, escalate or handoff.
 - patch_run_id: for a fix, the id of the sandbox run whose patch you propose (it must have succeeded); null
-  when you escalate. The patch is taken from that run, so do not repeat it.
+  for escalate and handoff. The patch is taken from that run, so do not repeat it.
 - evidence: 1 to 8 items, each the label of an earlier tool result (every result starts with "[ref tN]";
   cite it as "tN") and a quote of 12 to 300 characters copied exactly from that result, supporting
   your diagnosis.
 - repo_changes_considered: when you escalate, the changes inside this repository you considered and why
-  none of them can restore the pipeline; null for a fix.
-- summary: a few sentences on cause, evidence and the fix or the escalation request.
+  none of them can restore the pipeline (at least 40 characters); null otherwise.
+- attempts: for a handoff, what you tried in the sandbox (name the run ids) and why it did not hold (at
+  least 40 characters); null otherwise.
+- summary: a few sentences on cause, evidence and the fix, the escalation request or the handoff.
 
 Budget for this incident: at most {max_turns} model turns, {max_sandbox_runs} sandbox runs and
 {wall_clock_s // 60} minutes. Reaching any limit ends the incident with no report.
@@ -107,7 +119,7 @@ NO_TOOL_CALL_NUDGE = "Reply with tool calls only: continue the investigation, or
 
 
 def status_message(*, turns_used: int, max_turns: int, sandbox_left: int, max_sandbox: int,
-                   kept: list[dict[str, str]]) -> str:
+                   kept: list[dict[str, str]], notes: str = "") -> str:
     left = max_turns - turns_used
     used_sbx = max_sandbox - sandbox_left
     lines = ["Status:",
@@ -118,6 +130,9 @@ def status_message(*, turns_used: int, max_turns: int, sandbox_left: int, max_sa
         lines.append("This is your last turn: call submit_report now.")
     elif left == 2:
         lines.append("Submit your report on this turn: it is the last one that leaves room to correct it.")
+    if notes:
+        lines.append("Your notes (in full):")
+        lines.append(notes)
     if kept:
         lines.append("Evidence kept so far:")
         lines += [f"- {k['ref']}: \"{k['quote']}\"" + (f" ({k['note']})" if k.get("note") else "") for k in kept]

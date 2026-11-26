@@ -13,6 +13,8 @@ Outcomes per incident:
     failed_fix           the patch does not apply or does not pass the visible checks
     correct_escalation   escalated a case that must be escalated
     unneeded_escalation  escalated a case that could be fixed
+    handoff              handed off a fix category after at least one sandbox run with no passing
+                         patch: not fixed, a wrong action, diagnosis scored on its merits
     cap_reached          a cap was hit (turns, sandbox_runs or wall_clock); not an escalation
     invalid_output       the report was invalid twice
     infra_error          the model provider failed (HTTP error, quota, timeout) after its retries:
@@ -59,6 +61,8 @@ def classify(case: Case, session: Session, verdict: dict[str, Any] | None) -> st
     if session.outcome != "report":
         return session.outcome or "agent_error"
     action = session.report["action"]
+    if action == "handoff":  # a fix category, no tested patch: not fixed, diagnosis scored on its merits
+        return "handoff"
     if action == "escalate":
         return "correct_escalation" if case.action == "escalate" else "unneeded_escalation"
     if case.action == "escalate":

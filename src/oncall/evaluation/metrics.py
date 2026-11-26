@@ -59,6 +59,12 @@ def headline(results: list[dict[str, Any]]) -> dict[str, Any]:
         "fixed_with_wrong_diagnosis": sum(1 for r in fix_cases
                                           if r["outcome"] == "fixed" and r.get("diagnosis_correct") is False),
         "wrong_fix_rate": ratio(count(scored, "wrong_fix"), len(scored)),
+        # handoff: a fix-category report with no passing patch after at least one sandbox run; not fixed
+        "handoff_rate": ratio(count(fix_cases, "handoff"), len(fix_cases)),
+        "handoffs_total": count(scored, "handoff"),
+        "handoff_with_correct_diagnosis": sum(1 for r in scored
+                                              if r["outcome"] == "handoff" and r.get("diagnosis_correct")),
+        "unneeded_escalation_rate": ratio(count(fix_cases, "unneeded_escalation"), len(fix_cases)),
         "correct_escalation_rate": ratio(count(esc_cases, "correct_escalation"), len(esc_cases)),
         "caps_hit": caps,
         "median_time_to_patch_s": (round(statistics.median(

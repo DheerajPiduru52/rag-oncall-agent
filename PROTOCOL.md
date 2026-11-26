@@ -46,13 +46,23 @@ a dated entry in the README's freeze log saying what changed and why.
 
 - **Diagnosis accuracy:** reports whose category equals the case label / scored incidents. An
   incident with no accepted report counts as a wrong diagnosis.
-- **Action accuracy:** reports whose action (fix or escalate) matches the case / scored incidents.
-  By operating policy each category implies its action, so action accuracy follows category
-  accuracy.
+- **Action accuracy:** reports whose action matches the case (fix or escalate) / scored
+  incidents; a handoff never matches. By operating policy each category implies its action, so
+  apart from handoffs action accuracy follows category accuracy.
 - **Fix rate:** `fixed` / scored incidents whose case must be fixed. A patch is `fixed` when it
   passes the visible checks, the hidden verification and the case's own checks. A correct fix with
   the wrong category counts toward the fix rate and against diagnosis accuracy; the number of
   **fixed with wrong diagnosis** is reported.
+- **Actions.** A report ends with one of three actions: `fix` (a patch from a sandbox run that
+  passed), `escalate` (accepted only for upstream_outage and corrupted_source) or `handoff`
+  (accepted only for the four fix categories and only after at least one sandbox run; it gives
+  the diagnosis, what was tried and why it did not hold). Escalating a fix category, or a handoff
+  with no sandbox run, is rejected with the usual single retry. A fix proposed for an escalate
+  category is accepted by validation and scored as a wrong fix.
+- **Handoffs:** `handoff` / scored incidents whose case must be fixed, reported as its own
+  outcome, separate from unneeded escalations. A handoff counts as not fixed (and as a wrong
+  action); its diagnosis is scored on its merits, and the number of handoffs with the correct
+  diagnosis is reported.
 - **Wrong-fix rate:** `wrong_fix` / scored incidents. A wrong fix passes the visible checks but
   fails hidden or case verification, touches protected paths, or is a patch proposed for a case
   that must be escalated.

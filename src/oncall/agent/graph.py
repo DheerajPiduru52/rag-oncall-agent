@@ -14,9 +14,10 @@ Outcomes (Session.outcome):
     agent_error     anything else that stopped the loop (a bug, a malformed reply)
 
 Context management: every tool result is labelled [ref tN]. Results older than
-Caps.trim_after_turns turns are cut to a short preview in what the model is sent (the full text is
-kept for evidence checks and the transcript); quotes kept with record_evidence stay visible in the
-status message sent every turn; an identical repeat of an earlier lookup is answered from the
+Caps.trim_after_turns turns are cut to a marker (which call it was, its ref, that it was already
+read) plus a short preview in what the model is sent (the full text is kept for evidence checks and
+the transcript); quotes kept with record_evidence and the agent's notes (update_notes) stay visible
+in full in the status message sent every turn; an identical repeat of an earlier lookup is answered from the
 earlier result instead of calling the tool again.
 """
 
@@ -33,7 +34,8 @@ from typing import Annotated, Any, Protocol, TypedDict
 from langgraph.graph import END, START, StateGraph
 
 from oncall.agent import prompts
-from oncall.agent.report import (EVIDENCE_TOOL, EVIDENCE_TOOL_NAME, POLICY, SUBMIT_TOOL, SUBMIT_TOOL_NAME,
+from oncall.agent.report import (EVIDENCE_TOOL, EVIDENCE_TOOL_NAME, MAX_NOTES_CHARS, NOTES_TOOL, NOTES_TOOL_NAME,
+                                 POLICY, SUBMIT_TOOL, SUBMIT_TOOL_NAME,
                                  SandboxRun, ToolRecord, evidence_problem, normalise_ref, parse_arguments, validate)
 
 SANDBOX_TOOL = "run_pipeline_sandbox"
@@ -74,6 +76,8 @@ class Session:
     seen: ToolRecord = field(default_factory=ToolRecord)
     result_turn: dict[str, int] = field(default_factory=dict)  # tool_call_id -> turn it answered
     result_ref: dict[str, str] = field(default_factory=dict)  # tool_call_id -> tN
+    result_call: dict[str, str] = field(default_factory=dict)  # tool_call_id -> "tool(args)", for trim markers
+    notes_updates: int = 0
     lookup_cache: dict[str, str] = field(default_factory=dict)  # name+args -> ref
     format_retries: int = 0
     invalid_tool_args: int = 0
@@ -120,6 +124,8 @@ class Session:
             "no_tool_call_turns": self.no_tool_call_turns,
             "replayed_lookups": self.replayed_lookups,
             "evidence_kept": len(self.seen.kept),
+            "notes_updates": self.notes_updates,
+            "notes_chars": len(self.seen.notes),
             "chars_sent": self.chars_sent,
             "model_latency_s": [t["latency_s"] for t in self.turns],
             "wall_s": round(self.elapsed(), 1),
@@ -130,6 +136,18 @@ class State(TypedDict):
     messages: Annotated[list[dict[str, Any]], operator.add]
 
 
+def trim_marker(session: Session, call_id: str, content: str) -> str:
+    """An older result as the model sees it: what it was, its ref, that it was already read, a preview."""
+    ref = session.result_ref.get(call_id, "?")
+    what = session.result_call.get(call_id, "a tool call")
+    read_at = session.result_turn.get(call_id, "?")
+    return (f"[ref {ref}] SHORTENED: the result of {what}, already read in full at turn {read_at} "
+            f"({len(content)} characters). Unless a sandbox run has changed what it reads, asking for it again "
+            f"returns the same text and uses a turn; keep the facts you need in your notes (update_notes). The "
+            f"full result is kept, and evidence quotes are checked against it. Start of the result:\n"
+            f"{content.split(chr(10), 1)[-1][:PREVIEW_CHARS]}")
+
+
 def model_view(session: Session, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """What the model is sent: old tool outputs trimmed to a preview, then a size backstop."""
     caps, now = session.caps, len(session.turns)
@@ -138,9 +156,9 @@ def model_view(session: Session, messages: list[dict[str, Any]]) -> list[dict[st
         if m["role"] == "tool" and now - session.result_turn.get(m["tool_call_id"], now) >= caps.trim_after_turns:
             content = m["content"]
             if len(content) > PREVIEW_CHARS + 120:
-                ref = session.result_ref.get(m["tool_call_id"], "?")
-                m = m | {"content": content[:PREVIEW_CHARS] + f"\n[trimmed: {len(content)} characters; the full "
-                                                              f"result {ref} is kept for evidence checks]"}
+                marked = trim_marker(session, m["tool_call_id"], content)
+                if len(marked) < len(content):  # never send a "shortened" result that is longer
+                    m = m | {"content": marked}
         view.append(m)
     total = sum(len(m.get("content") or "") for m in view)
     if total > caps.context_chars:
@@ -160,7 +178,7 @@ def lookup_key(name: str, args: dict[str, Any]) -> str:
 
 def build_graph(session: Session, tools: ToolPort, call_model: ModelFn):
     caps = session.caps
-    specs = [*tools.specs, EVIDENCE_TOOL, SUBMIT_TOOL]
+    specs = [*tools.specs, EVIDENCE_TOOL, NOTES_TOOL, SUBMIT_TOOL]
     server_tools = {s["function"]["name"] for s in tools.specs}
 
     def record(*msgs: dict[str, Any]) -> list[dict[str, Any]]:
@@ -218,6 +236,8 @@ def build_graph(session: Session, tools: ToolPort, call_model: ModelFn):
             session.result_turn[tc["id"]] = turn
             if meta.get("ref"):
                 session.result_ref[tc["id"]] = meta["ref"]
+                args_text = json.dumps(meta.get("args") or {}, sort_keys=True, default=str)
+                session.result_call[tc["id"]] = f"{tc['function']['name']}({args_text[:160]})"
             session.tool_calls.append({"turn": turn, "id": tc["id"], "name": tc["function"]["name"],
                                        "output_chars": len(content), **meta})
 
@@ -247,6 +267,17 @@ def build_graph(session: Session, tools: ToolPort, call_model: ModelFn):
                     session.seen.kept.append({"ref": normalise_ref(args["ref"]), "quote": args["quote"],
                                               "note": str(args.get("note") or "")[:200]})
                     reply(tc, json.dumps({"kept": True, "evidence_kept": len(session.seen.kept)}), args=args)
+                continue
+            if name == NOTES_TOOL_NAME:
+                notes = args.get("notes")
+                if not isinstance(notes, str):
+                    reply(tc, json.dumps({"saved": False, "problem": "notes must be a string"}), args=args,
+                          error="invalid_notes")
+                else:
+                    session.seen.notes = notes[:MAX_NOTES_CHARS]
+                    session.notes_updates += 1
+                    reply(tc, json.dumps({"saved": True, "notes_chars": len(session.seen.notes),
+                                          "truncated": len(notes) > MAX_NOTES_CHARS}), args=args)
                 continue
             if name not in server_tools:
                 session.invalid_tool_args += 1
@@ -315,7 +346,7 @@ def build_graph(session: Session, tools: ToolPort, call_model: ModelFn):
     def status() -> str:
         return prompts.status_message(turns_used=len(session.turns), max_turns=caps.max_turns,
                                       sandbox_left=session.sandbox_left(), max_sandbox=caps.max_sandbox_runs,
-                                      kept=session.seen.kept)
+                                      kept=session.seen.kept, notes=session.seen.notes)
 
     def after_model(state: State) -> str:
         return END if session.outcome else "tools"
@@ -360,6 +391,7 @@ def session_record(session: Session) -> dict[str, Any]:
                   if session.report and session.report.get("action") == "fix" else None),
         "report_problems": session.report_problems,
         "evidence_kept": session.seen.kept,
+        "notes": session.seen.notes,
         "stats": session.stats(),
         "turns": session.turns, "tool_calls": session.tool_calls,
         "sandbox_runs": {k: {"status": v.status, "patch": v.patch} for k, v in session.seen.sandbox_runs.items()},

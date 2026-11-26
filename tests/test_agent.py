@@ -375,8 +375,10 @@ def test_old_tool_outputs_are_trimmed_in_what_the_model_sees_but_kept_for_eviden
     assert s.outcome == "report"  # the quote is checked against the full kept output
     last = model.seen[-1]
     tool_msgs = [m["content"] for m in last if m["role"] == "tool"]
-    assert "[trimmed:" in tool_msgs[0] and "end-of-result-marker" not in tool_msgs[0]
-    assert "[trimmed:" not in tool_msgs[-1]
+    assert "SHORTENED" in tool_msgs[0] and "end-of-result-marker" not in tool_msgs[0]
+    assert tool_msgs[0].startswith('[ref t1] SHORTENED: the result of read_logs({"offset": 0})')
+    assert "already read in full at turn 1" in tool_msgs[0] and "update_notes" in tool_msgs[0]
+    assert "SHORTENED" not in tool_msgs[-1]
     assert s.stats()["chars_sent"] > 0
 
 
@@ -465,10 +467,87 @@ def test_escalating_a_fix_category_is_rejected_with_one_retry():
                      [call("submit_report", escalate(), "c3")])
     s = run(FakeTools(), model)
     assert s.outcome == "report" and s.format_retries == 1
-    assert "operating policy" in s.report_problems[0][0]
+    assert any("operating policy" in p and "test a patch" in p for p in s.report_problems[0])
     # every fix category is refused for an escalation; a second violation ends as invalid_output
     for category in FIX_CATEGORIES:
         s = run(FakeTools(), scripted([call("get_alert", {}, "c1")],
                                       [call("submit_report", escalate(category=category), "c2")],
                                       [call("submit_report", escalate(category=category), "c3")]))
         assert s.outcome == "invalid_output" and s.report is None
+
+
+# ------------------------------------------------------------------ v5 amendments: handoff, notes
+
+
+def handoff(category="html_structure_change", attempts="sbx-001 changed the extractor setting; checks still failed."):
+    return {"category": category, "action": "handoff", "patch_run_id": None,
+            "evidence": [{"ref": "t1", "quote": '"error_code": "source_unavailable"'}],
+            "summary": "Diagnosis and what a human should look at next.", "attempts": attempts}
+
+
+SBX = {"patch": [{"path": "config/x.toml", "content": ""}]}
+
+
+def test_handoff_is_accepted_only_after_a_sandbox_run():
+    # after a failed sandbox run: accepted
+    s = run(FakeTools(sandbox_status="failed"),
+            scripted([call("get_alert", {}, "c1")], [call("run_pipeline_sandbox", SBX, "c2")],
+                     [call("submit_report", handoff(), "c3")]))
+    assert s.outcome == "report" and s.report["action"] == "handoff" and s.format_retries == 0
+    # with no sandbox run: rejected, one retry, second rejection ends as invalid_output
+    s = run(FakeTools(), scripted([call("get_alert", {}, "c1")], [call("submit_report", handoff(), "c2")],
+                                  [call("submit_report", handoff(), "c3")]))
+    assert s.outcome == "invalid_output"
+    assert any("at least one sandbox run" in p for p in s.report_problems[0])
+
+
+def test_handoff_rules_category_attempts_and_patch_run_id():
+    from oncall.agent.report import ToolRecord, SandboxRun, validate
+    seen = ToolRecord(outputs={"t1": '{"error_code": "source_unavailable"}'},
+                      sandbox_runs={"sbx-001": SandboxRun("sbx-001", [], "failed")})
+    assert validate(handoff(), seen) == []
+    assert any("handoff is for the categories fixed" in p for p in validate(handoff(category="upstream_outage"), seen))
+    assert any("handoff needs attempts" in p for p in validate(handoff(attempts=None), seen))
+    assert any("takes patch_run_id null" in p for p in validate(handoff() | {"patch_run_id": "sbx-001"}, seen))
+    assert any("takes repo_changes_considered null" in p
+               for p in validate(handoff() | {"repo_changes_considered": "x" * 50}, seen))
+    # escalating a fix category after a sandbox run is still rejected, and points to handoff
+    probs = validate(escalate(category="chunking_config"), seen)
+    assert any("report action handoff" in p for p in probs)
+    # the other direction is unchanged: a fix for an escalate category passes validation
+    seen.sandbox_runs["sbx-002"] = SandboxRun("sbx-002", [], "success")
+    fix = escalate() | {"action": "fix", "patch_run_id": "sbx-002", "repo_changes_considered": None}
+    assert validate(fix, seen) == []
+
+
+def test_handoff_is_its_own_outcome_and_metric():
+    from oncall.evaluation.agent_eval import classify
+    from oncall.evaluation.metrics import headline
+    case = next(c for c in load_cases("dev") if c.action == "fix")
+    s = run(FakeTools(sandbox_status="failed"),
+            scripted([call("get_alert", {}, "c1")], [call("run_pipeline_sandbox", SBX, "c2")],
+                     [call("submit_report", handoff(category=case.category), "c3")]))
+    assert classify(case, s, None) == "handoff"
+    st = {"turns": 5, "tokens": {"total_tokens": 10, "prompt_tokens": 9, "completion_tokens": 1}, "wall_s": 1.0}
+    r = lambda cid, out, diag: {"case_id": cid, "expected_action": "fix", "outcome": out,  # noqa: E731
+                                "diagnosis_correct": diag, "action_correct": out == "fixed", "agent": {"stats": st}}
+    m = headline([r("a", "handoff", True), r("b", "handoff", False), r("c", "unneeded_escalation", True),
+                  r("d", "fixed", True)])
+    assert m["handoff_rate"] == {"k": 2, "n": 4, "rate": 0.5} and m["handoff_with_correct_diagnosis"] == 1
+    assert m["unneeded_escalation_rate"]["k"] == 1 and m["fix_rate"]["k"] == 1
+    assert m["diagnosis_accuracy"]["k"] == 3 and m["action_accuracy"]["k"] == 1
+
+
+def test_notes_are_shown_in_full_every_turn_and_replaced_on_update():
+    long_note = "facts: " + "y" * 1500 + " END"
+    model = scripted([call("update_notes", {"notes": "first"}, "c1")],
+                     [call("update_notes", {"notes": long_note}, "c2")],
+                     [call("get_alert", {}, "c3")], [call("get_alert", {"x": 1}, "c4")],
+                     [call("get_alert", {"x": 2}, "c5")],
+                     [call("submit_report", escalate(evidence_id="t1"), "c6")])
+    s = run(FakeTools(), model)
+    assert s.outcome == "report" and s.seen.notes == long_note and s.notes_updates == 2
+    statuses = [m["content"] for m in model.seen[-1] if m["role"] == "user" and m["content"].startswith("Status:")]
+    assert "first" in statuses[0] and long_note in statuses[-1] and "first" not in statuses[-1]
+    assert s.stats()["notes_chars"] == len(long_note)
+    assert session_record(s)["notes"] == long_note
