@@ -49,8 +49,9 @@ def scripted(*turns, delay=0.0):
     queue = list(turns)
     seen = []
 
-    async def call_model(messages, tools, max_tokens):
+    async def call_model(messages, tools, max_tokens, tool_choice=None):
         seen.append(messages)
+        call_model.choices.append(tool_choice)
         if delay:
             await asyncio.sleep(delay)
         calls = queue.pop(0) if queue else [call("get_alert", {}, f"again-{len(seen)}")]
@@ -60,6 +61,7 @@ def scripted(*turns, delay=0.0):
                 "usage": {"prompt_tokens": 100, "completion_tokens": 10, "total_tokens": 110},
                 "latency_s": 0.01, "attempts": 1, "retries": [], "finish_reason": "tool_calls"}
     call_model.seen = seen
+    call_model.choices = []
     return call_model
 
 
@@ -69,7 +71,10 @@ def escalate(evidence_id="t1", quote='"error_code": "source_unavailable"', categ
             "repo_changes_considered": "Retrying in fetch.py or changing sources.toml: neither makes the site answer."}
 
 
-def run(tools, model, caps=Caps()):
+PLAIN = Caps(phases=False)  # the loop without the v6 phases, for tests of everything else
+
+
+def run(tools, model, caps=PLAIN):
     return asyncio.run(run_agent(tools, model, caps))
 
 
@@ -181,13 +186,13 @@ def test_bad_tool_arguments_are_reported_back_not_fatal():
 
 
 def test_turn_cap_is_its_own_outcome():
-    s = run(FakeTools(), scripted(), Caps(max_turns=4))
+    s = run(FakeTools(), scripted(), Caps(max_turns=4, phases=False))
     assert (s.outcome, s.cap) == ("cap_reached", "turns") and len(s.turns) == 4 and s.report is None
 
 
 def test_status_with_turns_and_sandbox_runs_left_is_sent_every_turn():
     model = scripted()
-    run(FakeTools(), model, Caps(max_turns=5))
+    run(FakeTools(), model, Caps(max_turns=5, phases=False))
     statuses = [m["content"] for m in model.seen[-1] if m["role"] == "user" and m["content"].startswith("Status:")]
     assert len(statuses) == 4  # after each of turns 1-4
     assert "- Model turns: 1 used, 4 left (of 5)." in statuses[0]
@@ -198,7 +203,7 @@ def test_status_with_turns_and_sandbox_runs_left_is_sent_every_turn():
 def test_sandbox_cap_is_its_own_outcome():
     sbx = lambda cid: call("run_pipeline_sandbox", {"patch": [{"path": "config/x.toml", "content": ""}]}, cid)
     s = run(FakeTools(sandbox_status="failed"), scripted([sbx("c1")], [sbx("c2"), call("get_alert", {}, "c3")]),
-            Caps(max_sandbox_runs=1))
+            Caps(max_sandbox_runs=1, phases=False))
     assert (s.outcome, s.cap) == ("cap_reached", "sandbox_runs")
     assert len(s.seen.sandbox_runs) == 1
     answered = {m["tool_call_id"] for m in s.transcript if m["role"] == "tool"}
@@ -206,7 +211,7 @@ def test_sandbox_cap_is_its_own_outcome():
 
 
 def test_wall_clock_cap_is_its_own_outcome():
-    s = run(FakeTools(), scripted(delay=0.5), Caps(wall_clock_s=1))
+    s = run(FakeTools(), scripted(delay=0.5), Caps(wall_clock_s=1, phases=False))
     assert (s.outcome, s.cap) == ("cap_reached", "wall_clock")
 
 
@@ -219,7 +224,7 @@ def test_model_failure_is_an_agent_error_with_retries_counted():
 
 
 def test_text_only_reply_is_nudged():
-    async def model(messages, tools, max_tokens):
+    async def model(messages, tools, max_tokens, tool_choice=None):
         model.n += 1
         if model.n == 1:
             return {"message": {"role": "assistant", "content": "thinking..."}, "usage": None, "latency_s": 0.0}
@@ -291,7 +296,9 @@ def test_agent_runs_against_the_stdio_mcp_server(tmp_path):
     try:
         model = scripted([call("get_alert", {}, "c1"), call("read_logs", {"step": "bronze", "limit": 3}, "c2")],
                          [call("read_file", {"path": "repo/../eval/hidden_queries.toml"}, "c3")],
-                         [call("submit_report", escalate(), "c4")])
+                         [call("commit_hypothesis", {"category": "upstream_outage", "intended_action": "escalate",
+                                                     "evidence_refs": ["t1"]}, "c4")],
+                         [call("submit_report", escalate(), "c5")])
         s = asyncio.run(run_incident(workdir, Caps(max_sandbox_runs=2), model))
         assert s.outcome == "report", (s.outcome, s.error, s.report_problems)
         assert json.loads(s.seen.outputs["t1"])["kind"] == "run_failed"
@@ -361,25 +368,42 @@ def test_identical_lookup_is_answered_from_the_earlier_result():
     assert [c[0] for c in tools.calls] == ["read_logs"]  # the tool ran once
     assert s.replayed_lookups == 1 and s.outcome == "report"
     second = [m["content"] for m in s.transcript if m["role"] == "tool"][1]
-    assert second.startswith("[ref t1] same call as t1")
+    assert second.startswith("[ref t1] same call as t1") and "fetch failed" not in second  # a pointer only
+    assert len(second) < 200
 
 
-def test_old_tool_outputs_are_trimmed_in_what_the_model_sees_but_kept_for_evidence():
+def test_a_sandbox_run_makes_a_repeat_lookup_run_again():
+    tools = FakeTools()
+    model = scripted([call("read_logs", {"step": "bronze"}, "c1")],
+                     [call("run_pipeline_sandbox", {"patch": [{"path": "config/x.toml", "content": ""}]}, "c2")],
+                     [call("read_logs", {"step": "bronze"}, "c3")],
+                     [call("submit_report", escalate(quote="fetch failed with HTTP 503"), "c4")])
+    s = run(tools, model)
+    assert [c[0] for c in tools.calls] == ["read_logs", "run_pipeline_sandbox", "read_logs"]
+    assert s.replayed_lookups == 0
+
+
+def test_tool_outputs_are_sent_in_full_with_only_a_size_backstop():
     class BigTools(FakeTools):
         async def call(self, name, args):
             self.calls.append((name, args))
             return json.dumps({"text": "x" * 5000, "marker": "end-of-result-marker"})
     turns = [[call("read_logs", {"offset": i}, f"c{i}")] for i in range(5)]
     model = scripted(*turns, [call("submit_report", escalate(evidence_id="t1", quote="end-of-result-marker"), "c9")])
-    s = run(BigTools(), model, Caps(trim_after_turns=3))
-    assert s.outcome == "report"  # the quote is checked against the full kept output
-    last = model.seen[-1]
-    tool_msgs = [m["content"] for m in last if m["role"] == "tool"]
-    assert "SHORTENED" in tool_msgs[0] and "end-of-result-marker" not in tool_msgs[0]
-    assert tool_msgs[0].startswith('[ref t1] SHORTENED: the result of read_logs({"offset": 0})')
-    assert "already read in full at turn 1" in tool_msgs[0] and "update_notes" in tool_msgs[0]
-    assert "SHORTENED" not in tool_msgs[-1]
-    assert s.stats()["chars_sent"] > 0
+    s = run(BigTools(), model)
+    assert s.outcome == "report"
+    tool_msgs = [m["content"] for m in model.seen[-1] if m["role"] == "tool"]
+    assert all("end-of-result-marker" in m for m in tool_msgs)  # nothing trimmed
+    # beyond the backstop the oldest outputs are elided, and a repeat of an elided call runs again
+    tools = BigTools()  # the last 6 outputs are never elided, so use 9
+    model = scripted(*[[call("read_logs", {"offset": i}, f"c{i}")] for i in range(9)],
+                     [call("read_logs", {"offset": 0}, "c8")],
+                     [call("submit_report", escalate(evidence_id="t1", quote="end-of-result-marker"), "c9")])
+    s = run(tools, model, Caps(phases=False, context_chars=12_000))
+    assert s.outcome == "report"
+    assert any("elided" in m["content"] for m in model.seen[-1] if m["role"] == "tool")
+    assert sum(1 for c in tools.calls if c[1] == {"offset": 0}) == 2
+    assert s.stats()["prompt_tokens_per_request"] == [100] * len(s.turns)
 
 
 def test_provider_failure_is_infra_error_not_agent_error():
@@ -393,7 +417,7 @@ def test_provider_failure_is_infra_error_not_agent_error():
 
 
 def test_retry_time_is_recorded_apart_from_latency():
-    async def model(messages, tools, max_tokens):
+    async def model(messages, tools, max_tokens, tool_choice=None):
         await asyncio.sleep(0.2)
         return {"message": {"role": "assistant", "content": None, "tool_calls": [call("submit_report", escalate(), "c1")]},
                 "latency_s": 0.05, "retries": [{"status": 502, "waited_s": 0.1}], "usage": None}
@@ -467,7 +491,7 @@ def test_escalating_a_fix_category_is_rejected_with_one_retry():
                      [call("submit_report", escalate(), "c3")])
     s = run(FakeTools(), model)
     assert s.outcome == "report" and s.format_retries == 1
-    assert any("operating policy" in p and "test a patch" in p for p in s.report_problems[0])
+    assert any("operating policy" in p and "action handoff" in p for p in s.report_problems[0])
     # every fix category is refused for an escalation; a second violation ends as invalid_output
     for category in FIX_CATEGORIES:
         s = run(FakeTools(), scripted([call("get_alert", {}, "c1")],
@@ -488,17 +512,13 @@ def handoff(category="html_structure_change", attempts="sbx-001 changed the extr
 SBX = {"patch": [{"path": "config/x.toml", "content": ""}]}
 
 
-def test_handoff_is_accepted_only_after_a_sandbox_run():
-    # after a failed sandbox run: accepted
+def test_handoff_needs_no_sandbox_run():
+    s = run(FakeTools(), scripted([call("get_alert", {}, "c1")], [call("submit_report", handoff(), "c2")]))
+    assert s.outcome == "report" and s.report["action"] == "handoff" and s.format_retries == 0
     s = run(FakeTools(sandbox_status="failed"),
             scripted([call("get_alert", {}, "c1")], [call("run_pipeline_sandbox", SBX, "c2")],
                      [call("submit_report", handoff(), "c3")]))
-    assert s.outcome == "report" and s.report["action"] == "handoff" and s.format_retries == 0
-    # with no sandbox run: rejected, one retry, second rejection ends as invalid_output
-    s = run(FakeTools(), scripted([call("get_alert", {}, "c1")], [call("submit_report", handoff(), "c2")],
-                                  [call("submit_report", handoff(), "c3")]))
-    assert s.outcome == "invalid_output"
-    assert any("at least one sandbox run" in p for p in s.report_problems[0])
+    assert s.outcome == "report" and s.report["action"] == "handoff"
 
 
 def test_handoff_rules_category_attempts_and_patch_run_id():
@@ -513,7 +533,7 @@ def test_handoff_rules_category_attempts_and_patch_run_id():
                for p in validate(handoff() | {"repo_changes_considered": "x" * 50}, seen))
     # escalating a fix category after a sandbox run is still rejected, and points to handoff
     probs = validate(escalate(category="chunking_config"), seen)
-    assert any("report action handoff" in p for p in probs)
+    assert any("action handoff" in p for p in probs)
     # the other direction is unchanged: a fix for an escalate category passes validation
     seen.sandbox_runs["sbx-002"] = SandboxRun("sbx-002", [], "success")
     fix = escalate() | {"action": "fix", "patch_run_id": "sbx-002", "repo_changes_considered": None}
@@ -538,16 +558,106 @@ def test_handoff_is_its_own_outcome_and_metric():
     assert m["diagnosis_accuracy"]["k"] == 3 and m["action_accuracy"]["k"] == 1
 
 
-def test_notes_are_shown_in_full_every_turn_and_replaced_on_update():
-    long_note = "facts: " + "y" * 1500 + " END"
-    model = scripted([call("update_notes", {"notes": "first"}, "c1")],
-                     [call("update_notes", {"notes": long_note}, "c2")],
-                     [call("get_alert", {}, "c3")], [call("get_alert", {"x": 1}, "c4")],
-                     [call("get_alert", {"x": 2}, "c5")],
-                     [call("submit_report", escalate(evidence_id="t1"), "c6")])
-    s = run(FakeTools(), model)
-    assert s.outcome == "report" and s.seen.notes == long_note and s.notes_updates == 2
-    statuses = [m["content"] for m in model.seen[-1] if m["role"] == "user" and m["content"].startswith("Status:")]
-    assert "first" in statuses[0] and long_note in statuses[-1] and "first" not in statuses[-1]
-    assert s.stats()["notes_chars"] == len(long_note)
-    assert session_record(s)["notes"] == long_note
+# ------------------------------------------------------------------ v6: phases enforced by the graph
+
+
+def commit(category="upstream_outage", refs=("t1",), cid="k1", **extra):
+    action = "escalate" if category in ("upstream_outage", "corrupted_source") else "fix"
+    return call("commit_hypothesis", {"category": category, "intended_action": action,
+                                      "evidence_refs": list(refs)} | extra, cid)
+
+
+def test_sandbox_and_report_are_refused_before_the_commit_then_escalation_is_forced():
+    tools = FakeTools()
+    model = scripted([call("get_alert", {}, "c1"), call("run_pipeline_sandbox", SBX, "c2")],
+                     [call("submit_report", escalate(), "c3")],
+                     [commit()],
+                     [call("submit_report", escalate(), "c4")])
+    s = run(tools, model, Caps())
+    assert s.outcome == "report" and s.refused_for_phase == 2 and s.format_retries == 0
+    assert "run_pipeline_sandbox" not in [c[0] for c in tools.calls]
+    assert model.choices == [None, None, None, "submit_report"]  # escalate category: report forced next
+    assert s.hypotheses[0]["category"] == "upstream_outage" and s.stats()["commit_turn"] == 3
+
+
+def test_the_commit_is_forced_on_turn_8_and_the_report_from_turn_19():
+    model = scripted(*[[call("read_logs", {"offset": i}, f"c{i}")] for i in range(7)],
+                     [commit("chunking_config", cid="k8")],
+                     *[[call("read_logs", {"offset": 100 + i}, f"d{i}")] for i in range(10)],
+                     [call("submit_report", handoff(category="chunking_config")
+                           | {"evidence": [{"ref": "t1", "quote": "fetch failed with HTTP 503"}]}, "s19")])
+    s = run(FakeTools(), model, Caps())
+    assert model.choices[:7] == [None] * 7 and model.choices[7] == "commit_hypothesis"
+    assert model.choices[8:18] == [None] * 10 and model.choices[18] == "submit_report"
+    assert s.outcome == "report" and len(s.turns) == 19 and s.report["action"] == "handoff"
+    assert s.stats()["forced_turns"] == 2
+
+
+def test_the_report_must_use_the_committed_category_and_a_change_needs_new_evidence():
+    tools = FakeTools(sandbox_status="failed")
+    model = scripted([call("get_alert", {}, "c1")],
+                     [commit("chunking_config")],
+                     [call("run_pipeline_sandbox", SBX, "c2")],
+                     # a change without new evidence (t1 predates the commit) is refused
+                     [commit("retrieval_quality_drop", cid="k2", new_evidence_refs=["t1"], reason="the chunks are fine")],
+                     # with a result obtained after the commit and a reason it is accepted and recorded
+                     [commit("retrieval_quality_drop", cid="k3", new_evidence_refs=["t2"],
+                             reason="the sandbox run shows the chunks are fine")],
+                     [call("submit_report", handoff(category="chunking_config"), "s1")],
+                     [call("submit_report", handoff(category="retrieval_quality_drop"), "s2")])
+    s = run(tools, model, Caps())
+    refused = [c for c in s.tool_calls if c.get("error") == "invalid_commit"]
+    assert len(refused) == 1
+    assert [h["category"] for h in s.hypotheses] == ["chunking_config", "retrieval_quality_drop"]
+    assert s.hypotheses[1]["changed_from"] == "chunking_config" and s.hypotheses[1]["new_evidence_refs"] == ["t2"]
+    assert any("committed hypothesis is retrieval_quality_drop" in p for p in s.report_problems[0])
+    assert s.outcome == "report" and s.report["category"] == "retrieval_quality_drop"
+    assert s.stats()["category_changes"] == 1 and session_record(s)["hypotheses"] == s.hypotheses
+
+
+def test_commit_must_follow_the_operating_policy_and_cite_earlier_results():
+    from oncall.agent.report import ToolRecord, commit_problem
+    seen = ToolRecord(outputs={"t1": "x"})
+    ok = {"category": "corrupted_source", "intended_action": "escalate", "evidence_refs": ["t1"]}
+    assert commit_problem(ok, seen, None) is None
+    assert "implies intended_action 'escalate'" in commit_problem(ok | {"intended_action": "fix"}, seen, None)
+    assert "no earlier tool result" in commit_problem(ok | {"evidence_refs": ["t9"]}, seen, None)
+
+
+def test_v6_settings():
+    caps = Caps()
+    assert caps.max_tokens == 16384 and caps.commit_by_turn == 8 and caps.report_by_turn == 19 and caps.phases
+    assert prompts.PROMPT_VERSION == "v6"
+    text = prompts.system_prompt(max_turns=20, max_sandbox_runs=3, wall_clock_s=1200)
+    for gone in ("update_notes", "halfway", "Pace the work", "shortened"):
+        assert gone not in text
+    assert "commit_hypothesis" in text
+
+
+def test_malformed_new_evidence_is_refused_not_a_crash():
+    model = scripted([call("get_alert", {}, "c1")], [commit("chunking_config")],
+                     [commit("retrieval_quality_drop", cid="k2", new_evidence_refs=5, reason="a reason that is long")],
+                     [call("submit_report", handoff(category="chunking_config"), "s1")])
+    s = run(FakeTools(), model, Caps())
+    errors = [c.get("error") for c in s.tool_calls if c["name"] == "commit_hypothesis"]
+    assert s.outcome == "report" and errors == [None, "invalid_commit"]
+
+
+def test_a_same_category_recommit_keeps_the_new_evidence_boundary():
+    model = scripted([call("get_alert", {}, "c1")], [commit("chunking_config")],
+                     [call("read_logs", {"step": "silver"}, "c2")],  # t2, obtained after the first commit
+                     [commit("chunking_config", cid="k2", refs=("t2",))],
+                     [commit("retrieval_quality_drop", cid="k3", new_evidence_refs=["t2"],
+                             reason="the silver logs show the chunks are fine")],
+                     [call("submit_report", handoff(category="retrieval_quality_drop"), "s1")])
+    s = run(FakeTools(), model, Caps())
+    assert [h["category"] for h in s.hypotheses] == ["chunking_config", "chunking_config", "retrieval_quality_drop"]
+    assert s.outcome == "report"
+
+
+def test_a_mismatched_report_after_an_escalate_commit_says_the_commit_is_final():
+    model = scripted([call("get_alert", {}, "c1")], [commit("upstream_outage")],
+                     [call("submit_report", escalate(category="corrupted_source"), "s1")],
+                     [call("submit_report", escalate(), "s2")])
+    s = run(FakeTools(), model, Caps())
+    assert any("can no longer be changed" in p for p in s.report_problems[0]) and s.outcome == "report"

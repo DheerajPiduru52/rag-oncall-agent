@@ -155,24 +155,29 @@ for the final runs is pre-registered in [`PROTOCOL.md`](PROTOCOL.md) (frozen).
   retrieval_quality_drop are fixed in the repository; upstream_outage and corrupted_source are
   always escalated. The prompt states this. From v5 the report has three actions and validation
   enforces the policy: `fix` (a patch from a passing sandbox run), `escalate` (accepted only for
-  the two escalate categories) and `handoff` (a fix category for which no patch passed; accepted
-  only after at least one sandbox run, and it must say what was tried and why it did not hold).
-  An escalation of a fix category, or a handoff with no sandbox run, is rejected with the usual
-  single retry. A fix proposed for an escalate category still passes validation and is scored as a
+  the two escalate categories) and `handoff` (a fix category that is not fixed; it must say what
+  was tried and why it did not hold; v5 also required at least one sandbox run, v6 does not).
+  An escalation of a fix category is rejected with the usual single retry. A fix proposed for an escalate category still passes validation and is scored as a
   wrong fix. A handoff is its own outcome: not fixed, a wrong action, and its diagnosis scored on
   its merits. Apart from handoffs, action accuracy follows category accuracy.
-- **What the prompts contain** (`src/oncall/agent/prompts.py`, version v5, with its change log):
+- **Phases (v6, enforced by the graph in `src/oncall/agent/graph.py`, not by the prompt).**
+  Investigate: at most 8 turns; sandbox runs and the report are refused until the agent calls
+  `commit_hypothesis` (category, the `[ref tN]` results that support it, and the action the
+  operating policy implies); if it has not by turn 8, that turn's model call is forced to it with
+  `tool_choice`. Act: after a fix-category commit, sandbox work; after an escalate-category commit,
+  the next model call is forced to `submit_report`. From turn 19 every model call is forced to
+  `submit_report` (turn 20 is left for the single retry). The report must use the committed
+  category; a later commit that changes the category must cite results obtained after the previous
+  commit and give a reason, and every commit is recorded in the incident file (`hypotheses`).
+- **What the prompts contain** (`src/oncall/agent/prompts.py`, version v6, with its change log):
   a short description of the pipeline and of the virtual paths; a general investigation method
   (read the alert, gather evidence from runs, logs, checks, the monitor, the code and recent
   commits, separate symptoms from causes, decide whether the cause is inside the repository or
-  outside it, test a minimal patch in the sandbox and confirm checks and monitor, hand off if no
-  patch passes, escalate a cause outside the repository after listing the repo changes
-  considered); general budget guidance (plan before browsing, read each file once, keep evidence
-  with `record_evidence` and facts in working notes with `update_notes`; once a hypothesis explains
-  the evidence, test it: for a fix category make the first sandbox run by about the halfway turn and
-  keep turns for a second attempt and the report, for an escalate category submit as soon as the
-  evidence is sufficient; turns and sandbox runs are separate budgets; submit before the last
-  turn); the six definitions above; the operating policy; the report format; and the budget. They
+  outside it, test a minimal patch in the sandbox and confirm checks and monitor, hand off if it
+  is not fixed, escalate a cause outside the repository after listing the repo changes
+  considered); short budget guidance (plan before browsing, keep evidence with
+  `record_evidence`, turns and sandbox runs are separate budgets); a description of the phases;
+  the six definitions above; the operating policy; the report format; and the budget. They
   contain no per-category fix recipes and nothing about any particular case or failure mechanism
   (`tests/test_agent.py` checks for case ids and mechanism words).
 - **Structured report.** The agent finishes with `submit_report`: category (fixed enum), action
@@ -181,7 +186,7 @@ for the final runs is pre-registered in [`PROTOCOL.md`](PROTOCOL.md) (frozen).
   `[ref tN]` label of an earlier tool result plus a 12 to 300 character quote that must appear in
   that result), `repo_changes_considered` (required for an escalation: the changes inside the repo
   considered and why none can restore the pipeline), `attempts` (required for a handoff: what was
-  tried in the sandbox and why it did not hold) and a summary. An invalid report gets one retry
+  tried and why it did not hold) and a summary. An invalid report gets one retry
   with the problems listed; a second invalid report ends the incident as `invalid_output`. If the
   invalid report came on the last allowed turn, there is no turn left for the retry and the outcome
   is `cap_reached` (turns).
@@ -190,17 +195,24 @@ for the final runs is pre-registered in [`PROTOCOL.md`](PROTOCOL.md) (frozen).
   named; it is never counted as an escalation. A fourth sandbox request ends the incident at once,
   and any other calls in that turn, a report included, are not run. Several lookups may be
   requested in one turn. After every turn the agent is told, on separate lines, how many model turns
-  and how many sandbox runs it has used and has left.
+  and how many sandbox runs it has used and has left, and (v6) which phase it is in and whether its
+  next reply is forced. A model reply may be up to 16,384 tokens (v6; 4,096 before, which cut one
+  patch off mid-call in v5).
   Time spent in model-request retries (failed attempts and backoff waits) is recorded separately
   from model latency.
-- **Context management.** Tool results older than 3 turns are sent to the model shortened: a marker
-  naming the call and its arguments, its `[ref tN]`, the turn it was read in full and that asking
-  again returns the same text, then a 300-character preview. The full text stays in the record and
-  is what evidence is checked against. Quotes kept with `record_evidence` and the agent's working
-  notes (`update_notes`, up to 2000 characters, replaced on each update) are repeated in full in
-  the status message every turn and are never shortened. An identical repeat of an
-  earlier lookup is answered from the earlier result without calling the tool (cleared after each
-  sandbox run).
+- **Context management.** v6 sends every tool result in full. In v4 and v5 results older than 3
+  turns were cut to a 300-character preview (v5 added a marker naming the call, and working notes
+  with `update_notes`); in v4 and v5 requests were 10,291 and 11,492 prompt tokens at the median
+  (p90 14,620 and 17,681, max 17,959 and 22,700), and the untrimmed transcripts would have reached
+  at most about 153,000 to 167,000 characters. The endpoint accepted a 64,518-token test prompt, so
+  v6 drops trimming and keeps only a backstop that elides the oldest outputs beyond 200,000
+  characters. v5's markers and notes are removed: same-target re-reads were 131 in v4 and 135 in
+  v5, so there is no sign they helped. Evidence is checked against the full stored results, with
+  whitespace normalised. Quotes kept with `record_evidence` are repeated in the status message
+  every turn. An identical repeat of an earlier lookup is answered with a short pointer to the
+  earlier `[ref tN]`, without calling the tool; after a sandbox run (which can change what a lookup
+  reads), or if the earlier output was elided, the tool runs again. Every incident file records
+  the prompt tokens of each request.
 - **Provider failures.** An incident ended by the model provider (HTTP error, quota limit or
   timeout after the client's retries) is recorded as `infra_error`, excluded from every metric,
   logged in `excluded_attempts.jsonl` and re-run (up to 2 times; `--resume DIR` re-runs any that
@@ -246,6 +258,15 @@ status message, adds the handoff action and enforces the operating policy in val
 shortened results and adds working notes. A first draft of v5 was run for 2 incidents and stopped
 when v5 was amended; those 2 incidents are kept in `results/agent/stopped-v5-draft-20261126T162616Z`
 and are not counted or reported.
+
+Iteration 2 (v5) regressed: diagnosis fell from 15 to 12 of 16. The first sandbox run came later
+in five of the six non-HTML fix cases; two HTML cases were reported as corrupted_source near the
+end; html-07's only sandbox call was cut off by the 4,096-token reply limit; corrupt-05's quote
+joined two non-adjacent parts of a result (it left out the field between them) and the retry
+fell on the last turn. v6 (iteration 3, the last) is structural: phases in the graph, handoff
+without a sandbox requirement, a 16,384-token reply limit, pointers for repeated lookups, no
+trimming, notes or markers, and no pacing prose. The final agent is v4 or v6 by the selection rule
+in `PROTOCOL.md`, over 2 tuning trials each.
 
 ## Failure harness
 
@@ -326,9 +347,13 @@ Freeze log:
   changed.
 - 2026-11-26: `PROTOCOL.md` now limits prompt tuning to at most 3 iterations (full 16-case
   tuning runs; v4 was iteration 1, v5 is iteration 2), and defines the three report actions (fix,
-  escalate, handoff) and the handoff metric, before the v5 run. No case, check,
-  threshold, query set, category definition or cap changed. Re-validated: dev harness and the
-  default tests.
+  escalate, handoff) and the handoff metric, before the v5 run. No case, check, threshold, query
+  set, category definition or cap changed. Re-validated: dev harness and the default tests.
+- 2026-11-26: `PROTOCOL.md` records iteration 3 (v6, the last), the selection rule between v4 and
+  v6 (higher mean fix rate over 2 tuning trials each with zero wrong fixes; ties to diagnosis
+  accuracy, then fewer tokens) and v6's handoff without a sandbox requirement, written before any
+  v6 run and before the second v4 trial. No case, check, threshold, query set, definition or cap
+  changed. Re-validated: dev harness and the default tests.
 
 ## Known limits
 

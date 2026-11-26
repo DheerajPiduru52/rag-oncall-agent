@@ -60,10 +60,14 @@ def model_caller(config: LLMConfig):
     client = make_client(config, timeout=MODEL_TIMEOUT_S)
     secrets = (config.api_key,)
 
-    async def call_model(messages: list[dict[str, Any]], tools: list[dict[str, Any]], max_tokens: int) -> dict[str, Any]:
+    async def call_model(messages: list[dict[str, Any]], tools: list[dict[str, Any]], max_tokens: int,
+                         tool_choice: str | None = None) -> dict[str, Any]:
+        # None: at least one tool call, any tool; a name: the reply must call that tool (graph phases)
+        choice_arg: Any = ("required" if tool_choice is None
+                           else {"type": "function", "function": {"name": tool_choice}})
         try:
             res = await asyncio.to_thread(chat_completion, client, model=config.model, messages=messages,
-                                          tools=tools, tool_choice="required", max_tokens=max_tokens)
+                                          tools=tools, tool_choice=choice_arg, max_tokens=max_tokens)
         except Exception as exc:
             safe = RuntimeError(scrub(str(exc), secrets)[:500])
             safe.oncall_attempts = getattr(exc, "oncall_attempts", None)  # type: ignore[attr-defined]

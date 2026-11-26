@@ -11,9 +11,17 @@ a dated entry in the README's freeze log saying what changed and why.
 - The 17 validation cases and the 7 held-out cases are not run by the agent. The only exception
   is the CI smoke set, and it runs no agent until the CI eval workflow exists.
 - **At most 3 tuning iterations**, each one full run of the 16 tuning cases with a new prompt
-  version: iteration 1 is v4 (`results/agent/tuning-20261126T150450Z`), iteration 2 is v5. After
-  the third, the prompt is declared final or the project stops tuning and says so. The 4-case
-  development runs of v1 and v2 came before this limit was set and are not counted.
+  version: iteration 1 is v4 (`results/agent/tuning-20261126T150450Z`), iteration 2 is v5
+  (`results/agent/tuning-20261126T165058Z`), iteration 3 is v6, the last. The 4-case development
+  runs of v1 and v2 came before this limit was set and are not counted.
+- **Selection rule** (written 2026-11-26, before any v6 run and before the second v4 trial). v4
+  and v6 each get 2 trials on the 16 tuning cases at concurrency 2: v4's are iteration 1 and one
+  more run of the v4 code (commit `35d9df4`), v6's are two runs of the v6 commit. The final agent
+  is the one with the higher mean fix rate over its 2 trials, provided it has zero wrong fixes in
+  both. A tie goes to the higher mean diagnosis accuracy, then to fewer mean tokens per incident.
+  If only one of the two has zero wrong fixes, it is selected; if neither has, no agent is
+  selected and the project owner decides in writing. After the selection there are no further
+  prompt or graph changes; the selected version is recorded in the commit that declares it final.
 - The prompt is final only when the project owner says so in writing (a commit or issue
   comment). The commit that fixes the final prompt records its `PROMPT_VERSION`.
 
@@ -53,12 +61,13 @@ a dated entry in the README's freeze log saying what changed and why.
   passes the visible checks, the hidden verification and the case's own checks. A correct fix with
   the wrong category counts toward the fix rate and against diagnosis accuracy; the number of
   **fixed with wrong diagnosis** is reported.
-- **Actions.** A report ends with one of three actions: `fix` (a patch from a sandbox run that
-  passed), `escalate` (accepted only for upstream_outage and corrupted_source) or `handoff`
-  (accepted only for the four fix categories and only after at least one sandbox run; it gives
-  the diagnosis, what was tried and why it did not hold). Escalating a fix category, or a handoff
-  with no sandbox run, is rejected with the usual single retry. A fix proposed for an escalate
-  category is accepted by validation and scored as a wrong fix.
+- **Actions.** v4 reports end with fix or escalate. From v6 a report ends with one of three
+  actions: `fix` (a patch from a sandbox run that passed), `escalate` (accepted only for
+  upstream_outage and corrupted_source) or `handoff` (accepted only for the four fix categories,
+  at any point, with no sandbox run required; it gives the diagnosis, what was tried and why it
+  did not hold; in v5 a handoff also needed at least one sandbox run). Escalating a fix category
+  is rejected with the usual single retry. A fix
+  proposed for an escalate category is accepted by validation and scored as a wrong fix.
 - **Handoffs:** `handoff` / scored incidents whose case must be fixed, reported as its own
   outcome, separate from unneeded escalations. A handoff counts as not fixed (and as a wrong
   action); its diagnosis is scored on its merits, and the number of handoffs with the correct
