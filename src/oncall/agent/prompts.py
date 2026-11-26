@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from oncall.agent.report import CATEGORY_DEFINITIONS
 
-PROMPT_VERSION = "v4"
+PROMPT_VERSION = "v5"
 # v1: first version.
 # v2 (after tuning run 1): tool results carry a visible label "[ref tN]" and evidence cites it.
 #     In run 1 the model could not reproduce the provider's tool-call ids (UUIDs it never sees in
@@ -21,6 +21,11 @@ PROMPT_VERSION = "v4"
 #     state which repo changes were considered and why none can restore the pipeline; context
 #     management (record_evidence, older outputs trimmed, repeated lookups answered from the
 #     earlier result, fewer repeated listings and reads).
+# v5 (tuning-set change, tuning iteration 2, after the 16-case v4 run): pacing (test a hypothesis
+#     once it explains the evidence; for a fix category run the sandbox by about the halfway turn and
+#     keep turns for a second attempt and the report; for an escalation submit as soon as the
+#     evidence suffices); the status message names turns and sandbox runs separately, used and left;
+#     an escalation is accepted only for the two escalate categories (enforced by validation).
 
 
 def system_prompt(*, max_turns: int, max_sandbox_runs: int, wall_clock_s: int, trim_after_turns: int = 3) -> str:
@@ -52,7 +57,8 @@ Method
    a retrieval monitor (get_monitor_score with that sandbox run id) that is not below its floor. If the
    sandbox run fails, read its results, revise and try again within your budget. Health checks, thresholds,
    golden queries and evaluation code cannot be edited and must never be worked around.
-6. Outside, or when you cannot produce a patch that passes in the sandbox: escalate. Before escalating, list
+6. Outside: escalate. Under the operating policy below, an escalation is accepted only with one of the two
+   categories outside the repository; a report that escalates any other category is rejected. Before escalating, list
    the changes inside this repository that could plausibly restore the pipeline and say why each one cannot.
    Say what is broken, the evidence, and what a human should check or do. If upstream content has
    legitimately changed, you may recommend that a human re-baselines the checks; you cannot do it yourself.
@@ -65,6 +71,12 @@ Working within the budget
 - When a result contains something you will rely on, keep it with record_evidence (the result's label and an
   exact quote). Results older than {trim_after_turns} turns are trimmed to a short preview in what you see;
   kept quotes stay visible every turn and can be cited in the report.
+- Pace the work. Once a hypothesis explains the evidence, test it instead of browsing further. If it points
+  to a category fixed in the repository, make your first sandbox run no later than about turn {max_turns // 2},
+  and keep turns in reserve for a second attempt and the report. If it points to a category that is
+  escalated, submit as soon as the evidence is sufficient; turns left over are not a reason to keep looking.
+- Turns and sandbox runs are separate budgets. Every reply you send uses one model turn; only
+  run_pipeline_sandbox uses a sandbox run.
 - Every turn you are told how many turns and sandbox runs remain. Submit before your last turn, so that a
   report with a problem can still be corrected.
 
@@ -97,7 +109,11 @@ NO_TOOL_CALL_NUDGE = "Reply with tool calls only: continue the investigation, or
 def status_message(*, turns_used: int, max_turns: int, sandbox_left: int, max_sandbox: int,
                    kept: list[dict[str, str]]) -> str:
     left = max_turns - turns_used
-    lines = [f"Status: {left} of {max_turns} model turns left; {sandbox_left} of {max_sandbox} sandbox runs left."]
+    used_sbx = max_sandbox - sandbox_left
+    lines = ["Status:",
+             f"- Model turns: {turns_used} used, {left} left (of {max_turns}).",
+             f"- Sandbox runs: {used_sbx} used, {sandbox_left} left (of {max_sandbox})."
+             + (" You have not run the sandbox yet." if used_sbx == 0 else "")]
     if left <= 1:
         lines.append("This is your last turn: call submit_report now.")
     elif left == 2:

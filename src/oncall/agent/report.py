@@ -20,6 +20,11 @@ POLICY = tomllib.loads(POLICY_FILE.read_text(encoding="utf-8"))
 CATEGORY_DEFINITIONS: dict[str, str] = dict(POLICY["categories"])
 CATEGORIES = tuple(CATEGORY_DEFINITIONS)
 ACTIONS = ("fix", "escalate")
+# Operating policy (stated in the prompt and the README): the last two categories are outside the
+# repository and always escalated; the other four are fixed in it.
+ESCALATE_CATEGORIES = ("upstream_outage", "corrupted_source")
+FIX_CATEGORIES = tuple(c for c in CATEGORIES if c not in ESCALATE_CATEGORIES)
+assert set(ESCALATE_CATEGORIES) <= set(CATEGORIES) and len(FIX_CATEGORIES) == 4
 MAX_EVIDENCE = 8
 MAX_QUOTE_CHARS = 300
 MIN_QUOTE_CHARS = 12  # after collapsing whitespace: "{" or "error" cites nothing
@@ -160,6 +165,9 @@ def validate(report: dict[str, Any], seen: ToolRecord) -> list[str]:
             problems.append(f"sandbox run {run_id} did not succeed (status {run.status!r}); a fix must be tested")
     elif action == "escalate" and run_id not in (None, ""):
         problems.append("escalate takes patch_run_id null")
+    if action == "escalate" and category in FIX_CATEGORIES:
+        problems.append(f"operating policy: {category} is fixed in the repository, not escalated; only "
+                        f"{' or '.join(ESCALATE_CATEGORIES)} may be escalated")
     considered = report.get("repo_changes_considered")
     if action == "escalate" and (not isinstance(considered, str) or len(considered.strip()) < MIN_CONSIDERED_CHARS):
         problems.append("escalate needs repo_changes_considered: the changes inside this repo you considered "

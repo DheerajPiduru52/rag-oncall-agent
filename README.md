@@ -153,14 +153,19 @@ for the final runs is pre-registered in [`PROTOCOL.md`](PROTOCOL.md) (frozen).
   categories are escalate categories, so the borderline does not change the correct action.
 - **Operating policy.** html_structure_change, embedding_dimension_mismatch, chunking_config and
   retrieval_quality_drop are fixed in the repository; upstream_outage and corrupted_source are
-  always escalated. The prompt states this, so action accuracy follows category accuracy.
-- **What the prompts contain** (`src/oncall/agent/prompts.py`, version v4, with its change log):
+  always escalated. The prompt states this, so action accuracy follows category accuracy. From
+  v5 the report validation also enforces it: an escalation whose category is one of the four fix
+  categories is rejected (with the usual single retry).
+- **What the prompts contain** (`src/oncall/agent/prompts.py`, version v5, with its change log):
   a short description of the pipeline and of the virtual paths; a general investigation method
   (read the alert, gather evidence from runs, logs, checks, the monitor, the code and recent
   commits, separate symptoms from causes, decide whether the cause is inside the repository or
   outside it, test a minimal patch in the sandbox and confirm checks and monitor, otherwise
   escalate after listing the repo changes considered); general budget guidance (plan before
-  browsing, read each file once, keep evidence with `record_evidence`, submit before the last
+  browsing, read each file once, keep evidence with `record_evidence`; once a hypothesis explains
+  the evidence, test it: for a fix category make the first sandbox run by about the halfway turn and
+  keep turns for a second attempt and the report, for an escalate category submit as soon as the
+  evidence is sufficient; turns and sandbox runs are separate budgets; submit before the last
   turn); the six definitions above; the operating policy; the report format; and the budget. They
   contain no per-category fix recipes and nothing about any particular case or failure mechanism
   (`tests/test_agent.py` checks for case ids and mechanism words).
@@ -177,7 +182,8 @@ for the final runs is pre-registered in [`PROTOCOL.md`](PROTOCOL.md) (frozen).
   per turn, 20 minutes wall clock. Hitting a cap ends the incident as `cap_reached` with the cap
   named; it is never counted as an escalation. A fourth sandbox request ends the incident at once,
   and any other calls in that turn, a report included, are not run. Several lookups may be
-  requested in one turn. After every turn the agent is told how many turns and sandbox runs remain.
+  requested in one turn. After every turn the agent is told, on separate lines, how many model turns
+  and how many sandbox runs it has used and has left.
   Time spent in model-request retries (failed attempts and backoff waits) is recorded separately
   from model latency.
 - **Context management.** Tool results older than 3 turns are sent to the model as a 300-character
@@ -211,6 +217,19 @@ sees in result text, and it invented ids. v2 labels every tool result `[ref tN]`
 that label. After a code review, v3 adds a 12-character minimum for quotes (never run on its own;
 v4 followed). In run 2, model requests had p50 23.5 s and p90 42.0 s latency (65 requests); incidents
 took 282 to 757 s and 10 to 20 turns.
+
+Tuning iterations (all 16 tuning cases, one trial each; at most 3 iterations, see `PROTOCOL.md`).
+These are results on the set the prompt is developed on, not agent accuracy:
+
+| iteration | run | prompt | diagnosis | action | fixed | wrong fixes | correct escalations | caps hit | turns (median) | tokens (median) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 20261126T150450Z | v4 | 15 of 16 | 12 of 16 | 6 of 10 | 0 | 6 of 6 | turns: 1 | 19 | 201,971 |
+
+In iteration 1 every failure was an HTML case: three were escalated with the right category and
+html-01 ended at the turn cap; none of the four made a sandbox run. In the transcripts the right
+hypothesis appeared around turn 7 and the cause was confirmed by turns 11 to 14, after which the
+agent kept reading (escalations too: corrupt-02 read its decisive evidence at turn 13 and submitted
+at turn 19). v5 addresses pacing and enforces the operating policy in validation.
 
 ## Failure harness
 
@@ -289,6 +308,10 @@ Freeze log:
   before the first full tuning run. The definitions were revised once after a consistency check
   against all 40 labels (no agent involved); all 40 fit. No case, check, threshold or query set
   changed.
+- 2026-11-26: `PROTOCOL.md` now limits prompt tuning to at most 3 iterations (full 16-case
+  tuning runs; v4 was iteration 1, v5 is iteration 2), added before the v5 run. No case, check,
+  threshold, query set, category definition or cap changed. Re-validated: dev harness and the
+  default tests.
 
 ## Known limits
 

@@ -190,7 +190,8 @@ def test_status_with_turns_and_sandbox_runs_left_is_sent_every_turn():
     run(FakeTools(), model, Caps(max_turns=5))
     statuses = [m["content"] for m in model.seen[-1] if m["role"] == "user" and m["content"].startswith("Status:")]
     assert len(statuses) == 4  # after each of turns 1-4
-    assert statuses[0].startswith("Status: 4 of 5 model turns left; 3 of 3 sandbox runs left.")
+    assert "- Model turns: 1 used, 4 left (of 5)." in statuses[0]
+    assert "- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet." in statuses[0]
     assert "Submit your report on this turn" in statuses[2] and "last turn" in statuses[3]
 
 
@@ -449,3 +450,25 @@ def test_resume_skips_finished_incidents_and_infra_errors_are_rerun(tmp_path, mo
                                      written.append, excluded.append))
     assert [e["outcome"] for e in excluded] == ["infra_error"]
     assert [(w["outcome"], w["attempt"]) for w in written] == [("correct_escalation", 2)]
+
+
+# ------------------------------------------------------------------ v5: operating policy enforced
+
+
+def test_escalating_a_fix_category_is_rejected_with_one_retry():
+    from oncall.agent.report import ESCALATE_CATEGORIES, FIX_CATEGORIES
+    from oncall.harness.cases import ESCALATE_CATEGORIES as LABEL_ESCALATE
+    assert tuple(ESCALATE_CATEGORIES) == tuple(LABEL_ESCALATE)  # the agent's policy matches the case labels
+    # first report breaks the policy, the retry escalates an escalate category: accepted
+    model = scripted([call("get_alert", {}, "c1")],
+                     [call("submit_report", escalate(category="html_structure_change"), "c2")],
+                     [call("submit_report", escalate(), "c3")])
+    s = run(FakeTools(), model)
+    assert s.outcome == "report" and s.format_retries == 1
+    assert "operating policy" in s.report_problems[0][0]
+    # every fix category is refused for an escalation; a second violation ends as invalid_output
+    for category in FIX_CATEGORIES:
+        s = run(FakeTools(), scripted([call("get_alert", {}, "c1")],
+                                      [call("submit_report", escalate(category=category), "c2")],
+                                      [call("submit_report", escalate(category=category), "c3")]))
+        assert s.outcome == "invalid_output" and s.report is None

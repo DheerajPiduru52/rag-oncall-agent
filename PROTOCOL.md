@@ -10,6 +10,10 @@ a dated entry in the README's freeze log saying what changed and why.
   prompt version, and every such run is committed under `results/agent/tuning-*`.
 - The 17 validation cases and the 7 held-out cases are not run by the agent. The only exception
   is the CI smoke set, and it runs no agent until the CI eval workflow exists.
+- **At most 3 tuning iterations**, each one full run of the 16 tuning cases with a new prompt
+  version: iteration 1 is v4 (`results/agent/tuning-20261126T150450Z`), iteration 2 is v5. After
+  the third, the prompt is declared final or the project stops tuning and says so. The 4-case
+  development runs of v1 and v2 came before this limit was set and are not counted.
 - The prompt is final only when the project owner says so in writing (a commit or issue
   comment). The commit that fixes the final prompt records its `PROMPT_VERSION`.
 
