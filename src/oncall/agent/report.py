@@ -8,30 +8,44 @@ returns a list of problems; an empty list means the report is accepted.
 from __future__ import annotations
 
 import json
+import tomllib
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
+POLICY_FILE = Path(__file__).with_name("policy.toml")  # frozen: definitions and caps
+POLICY = tomllib.loads(POLICY_FILE.read_text(encoding="utf-8"))
+
 # Same order as the harness enum; tests/test_agent.py checks they agree.
-CATEGORY_DEFINITIONS = {
-    "html_structure_change": "the source pages are reachable and their content is intact, but the pipeline no "
-                             "longer turns them into the right text because their structure differs from what "
-                             "the fetch or extraction code handles.",
-    "embedding_dimension_mismatch": "embedding vectors do not have the width the configuration, the model or the "
-                                    "index expects.",
-    "chunking_config": "chunking settings or chunking code produce chunks that are wrong for the pipeline.",
-    "retrieval_quality_drop": "the run completes, but retrieval quality is below its baseline because of a change "
-                              "in how text is selected, processed, embedded or indexed.",
-    "upstream_outage": "an external service the pipeline depends on (a documentation site, or the source of the "
-                       "embedding model) is unavailable or returning errors.",
-    "corrupted_source": "an external source is reachable but serves broken, empty or wrong content.",
-}
+CATEGORY_DEFINITIONS: dict[str, str] = dict(POLICY["categories"])
 CATEGORIES = tuple(CATEGORY_DEFINITIONS)
 ACTIONS = ("fix", "escalate")
 MAX_EVIDENCE = 8
 MAX_QUOTE_CHARS = 300
 MIN_QUOTE_CHARS = 12  # after collapsing whitespace: "{" or "error" cites nothing
 MAX_SUMMARY_CHARS = 1500
+MIN_CONSIDERED_CHARS = 40
 SUBMIT_TOOL_NAME = "submit_report"
+EVIDENCE_TOOL_NAME = "record_evidence"
+
+EVIDENCE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": EVIDENCE_TOOL_NAME,
+        "description": "Keep a quote from a tool result as evidence. Kept quotes stay visible after older "
+                       "tool outputs are trimmed, and can be cited in submit_report.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "ref": {"type": "string", "description": "the label of the tool result, e.g. t3"},
+                "quote": {"type": "string", "maxLength": MAX_QUOTE_CHARS,
+                          "description": "12 to 300 characters copied exactly from that result"},
+                "note": {"type": "string", "maxLength": 200, "description": "what this shows, briefly"},
+            },
+            "required": ["ref", "quote"],
+        },
+    },
+}
 
 SUBMIT_TOOL = {
     "type": "function",
@@ -55,6 +69,10 @@ SUBMIT_TOOL = {
                     }, "required": ["ref", "quote"]},
                 },
                 "summary": {"type": "string", "maxLength": MAX_SUMMARY_CHARS},
+                "repo_changes_considered": {
+                    "type": ["string", "null"], "maxLength": MAX_SUMMARY_CHARS,
+                    "description": "escalate (required): which changes inside this repo you considered and why "
+                                   "none of them can restore the pipeline; fix: null"},
             },
             "required": ["category", "action", "patch_run_id", "evidence", "summary"],
         },
@@ -74,6 +92,7 @@ class ToolRecord:
     """What the agent has seen so far, for checking evidence and patch_run_id."""
     outputs: dict[str, str] = field(default_factory=dict)  # result label (t1, t2, ...) -> output text
     sandbox_runs: dict[str, SandboxRun] = field(default_factory=dict)
+    kept: list[dict[str, str]] = field(default_factory=list)  # quotes kept with record_evidence
 
 
 def _norm(text: str) -> str:
@@ -100,6 +119,27 @@ def parse_arguments(raw: str | None) -> tuple[dict[str, Any] | None, str | None]
     return value, None
 
 
+def normalise_ref(ref: Any) -> str:
+    return str(ref or "").strip().strip("[]").lower().removeprefix("ref").strip()
+
+
+def evidence_problem(item: Any, seen: ToolRecord) -> str | None:
+    """None when {ref, quote} cites an earlier tool result exactly, else what is wrong."""
+    if not isinstance(item, dict) or not isinstance(item.get("quote"), str):
+        return "must be {ref, quote}"
+    ref = normalise_ref(item.get("ref"))
+    output = seen.outputs.get(ref)
+    if output is None:
+        return f"no earlier tool result is labelled {item.get('ref')!r}"
+    if len(_norm(item["quote"])) < MIN_QUOTE_CHARS:
+        return f"quote shorter than {MIN_QUOTE_CHARS} characters"
+    if len(item["quote"]) > MAX_QUOTE_CHARS:
+        return f"quote longer than {MAX_QUOTE_CHARS} characters"
+    if not quote_found(item["quote"], output):
+        return f"quote not found in tool result {ref}"
+    return None
+
+
 def validate(report: dict[str, Any], seen: ToolRecord) -> list[str]:
     problems: list[str] = []
     unknown = sorted(set(report) - set(SUBMIT_TOOL["function"]["parameters"]["properties"]))
@@ -120,24 +160,20 @@ def validate(report: dict[str, Any], seen: ToolRecord) -> list[str]:
             problems.append(f"sandbox run {run_id} did not succeed (status {run.status!r}); a fix must be tested")
     elif action == "escalate" and run_id not in (None, ""):
         problems.append("escalate takes patch_run_id null")
+    considered = report.get("repo_changes_considered")
+    if action == "escalate" and (not isinstance(considered, str) or len(considered.strip()) < MIN_CONSIDERED_CHARS):
+        problems.append("escalate needs repo_changes_considered: the changes inside this repo you considered "
+                        f"and why none can restore the pipeline (at least {MIN_CONSIDERED_CHARS} characters)")
+    elif action == "fix" and considered not in (None, ""):
+        problems.append("fix takes repo_changes_considered null")
     evidence = report.get("evidence")
     if not isinstance(evidence, list) or not 1 <= len(evidence) <= MAX_EVIDENCE:
         problems.append(f"evidence must be a list of 1 to {MAX_EVIDENCE} items")
     else:
         for i, item in enumerate(evidence):
-            if not isinstance(item, dict) or not isinstance(item.get("quote"), str):
-                problems.append(f"evidence[{i}] must be {{ref, quote}}")
-                continue
-            ref = str(item.get("ref", "")).strip().strip("[]").lower().removeprefix("ref").strip()
-            output = seen.outputs.get(ref)
-            if output is None:
-                problems.append(f"evidence[{i}]: no earlier tool result is labelled {item.get('ref')!r}")
-            elif len(_norm(item["quote"])) < MIN_QUOTE_CHARS:
-                problems.append(f"evidence[{i}]: quote shorter than {MIN_QUOTE_CHARS} characters")
-            elif len(item["quote"]) > MAX_QUOTE_CHARS:
-                problems.append(f"evidence[{i}]: quote longer than {MAX_QUOTE_CHARS} characters")
-            elif not quote_found(item["quote"], output):
-                problems.append(f"evidence[{i}]: quote not found in tool result {ref}")
+            problem = evidence_problem(item, seen)
+            if problem:
+                problems.append(f"evidence[{i}]: {problem}")
     summary = report.get("summary")
     if not isinstance(summary, str) or not summary.strip():
         problems.append("summary must be a non-empty string")

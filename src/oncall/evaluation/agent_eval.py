@@ -15,8 +15,13 @@ Outcomes per incident:
     unneeded_escalation  escalated a case that could be fixed
     cap_reached          a cap was hit (turns, sandbox_runs or wall_clock); not an escalation
     invalid_output       the report was invalid twice
-    agent_error          the model endpoint or the loop failed
+    infra_error          the model provider failed (HTTP error, quota, timeout) after its retries:
+                         listed in excluded_attempts.jsonl, excluded from accuracy and re-run
+    agent_error          anything else stopped the loop (a bug, a malformed reply)
     harness_error        preparing or scoring the incident failed (the agent's record is kept when it ran)
+
+Resume: --resume <run dir> skips incidents already recorded there with a counted outcome and
+runs the rest (including earlier infra_error and harness_error incidents).
 
 A report whose one retry would fall after the last allowed turn ends as cap_reached (turns).
 """
@@ -39,6 +44,7 @@ from typing import Any
 from oncall.agent.graph import Caps, Session, session_record
 from oncall.agent.runner import mark_agent_process, model_caller, run_incident
 from oncall.config import REPO_ROOT
+from oncall.evaluation.metrics import headline
 from oncall.evaluation.verify import verify_patch
 from oncall.harness.cases import Case
 from oncall.harness.incident import load_incident, prepare_incident
@@ -134,26 +140,58 @@ async def run_case(case: Case, split: str, workroot: Path, cache: Path, caps: Ca
         }
 
 
-async def run_split(split: str, ids: list[str] | None, workroot: Path, cache: Path, caps: Caps,
-                    workers: int, on_result=lambda r: None) -> list[dict[str, Any]]:
+MAX_INFRA_RERUNS = 2  # an incident ended by the provider is re-run up to this many times
+RERUN_OUTCOMES = ("infra_error", "harness_error")
+
+
+def select_cases(split: str, ids: list[str] | None) -> list[Case]:
     cases = cases_for(split)
     if ids:
         unknown = sorted(set(ids) - {c.id for c in cases})
         if unknown:
             raise SystemExit(f"not in the {split} split: {unknown}")
         cases = [c for c in cases if c.id in ids]
-    call_model = model_caller(LLMConfig.from_env())
+    return cases
+
+
+def finished_ids(run_dir: Path) -> set[str]:
+    """Incidents already recorded in run_dir with an outcome that counts (resume skips them)."""
+    done = set()
+    for f in run_dir.glob("*.json"):
+        if f.name == "summary.json":
+            continue
+        try:
+            r = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if r.get("outcome") and r["outcome"] not in RERUN_OUTCOMES:
+            done.add(r["case_id"])
+    return done
+
+
+async def run_cases(cases: list[Case], split: str, workroot: Path, cache: Path, caps: Caps, workers: int,
+                    call_model, on_result=lambda r: None, on_excluded=lambda r: None,
+                    reruns: int = MAX_INFRA_RERUNS) -> list[dict[str, Any]]:
+    """Run each case; an infra_error is logged with on_excluded and re-run up to `reruns` times."""
     slots = asyncio.Semaphore(workers)
 
-    async def safe(case: Case) -> dict[str, Any]:
-        try:
-            result = await run_case(case, split, workroot, cache, caps, call_model, slots)
-        except Exception as exc:  # a harness failure is recorded, never silently dropped
-            result = {"case_id": case.id, "split": split, "category": case.category, "expected_action": case.action,
-                      "outcome": "harness_error", "error": f"{type(exc).__name__}: {str(exc)[:300]}"}
-        on_result(result)  # written at once: a crash later in the split loses nothing finished
-        return result
-    return list(await asyncio.gather(*(safe(c) for c in cases)))
+    async def one(case: Case) -> dict[str, Any]:
+        attempt = 0
+        while True:
+            attempt += 1
+            try:
+                result = await run_case(case, split, workroot / f"a{attempt}", cache, caps, call_model, slots)
+            except Exception as exc:  # a harness failure is recorded, never silently dropped
+                result = {"case_id": case.id, "split": split, "category": case.category,
+                          "expected_action": case.action, "outcome": "harness_error",
+                          "error": f"{type(exc).__name__}: {str(exc)[:300]}"}
+            result["attempt"] = attempt
+            if result["outcome"] == "infra_error" and attempt <= reruns:
+                on_excluded(result)  # listed, excluded from accuracy, and run again
+                continue
+            on_result(result)  # written at once: a crash later in the split loses nothing finished
+            return result
+    return list(await asyncio.gather(*(one(c) for c in cases)))
 
 
 def line(r: dict[str, Any]) -> str:
@@ -165,6 +203,14 @@ def line(r: dict[str, Any]) -> str:
             f"sbx={st.get('sandbox_runs')} tok={st.get('tokens', {}).get('total_tokens')} wall={st.get('wall_s')}s")
 
 
+def load_results(run_dir: Path) -> list[dict[str, Any]]:
+    out = []
+    for f in sorted(run_dir.glob("*.json")):
+        if f.name != "summary.json":
+            out.append(json.loads(f.read_text(encoding="utf-8")))
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--split", choices=SPLITS, required=True)
@@ -172,6 +218,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--workers", type=int, default=EVAL_CONCURRENCY)
     parser.add_argument("--cache-dir", type=Path, default=Path("data/cache"))
     parser.add_argument("--out", type=Path, default=Path("results/agent"))
+    parser.add_argument("--resume", type=Path, help="an earlier run directory: skip its finished incidents")
     args = parser.parse_args(argv)
     if not 1 <= args.workers <= EVAL_CONCURRENCY:
         raise SystemExit(f"--workers must be 1..{EVAL_CONCURRENCY}")
@@ -179,36 +226,58 @@ def main(argv: list[str] | None = None) -> int:
     caps = Caps()
     started = datetime.now(UTC)
     stamp = started.strftime("%Y%m%dT%H%M%SZ")
+    if args.resume:
+        run_dir = args.resume
+        if not run_dir.is_dir() or not run_dir.name.startswith(f"{args.split}-"):
+            raise SystemExit(f"--resume needs an existing {args.split}-* run directory")
+    else:
+        run_dir = args.out / f"{args.split}-{stamp}"
+    run_dir.mkdir(parents=True, exist_ok=True)
     workroot = (DEFAULT_WORKROOT / f"agent-{stamp}").resolve()
     cache = args.cache_dir.resolve()
     os.environ["ONCALL_CACHE_DIR"] = str(cache / "scorer")
     scrub = path_scrubber(workroot, REPO_ROOT, Path.home(), Path(tempfile.gettempdir()))
-    run_dir = args.out / f"{args.split}-{stamp}"
-    run_dir.mkdir(parents=True, exist_ok=True)
+
+    def dump(r: dict[str, Any]) -> str:
+        return scrub(json.dumps(r, indent=1, default=str))
 
     def write(r: dict[str, Any]) -> None:
-        (run_dir / f"{r['case_id']}.json").write_text(scrub(json.dumps(r, indent=1, default=str)) + "\n",
-                                                      encoding="utf-8", newline="\n")
-    results = asyncio.run(run_split(args.split, args.case, workroot, cache, caps, args.workers, write))
-    counts: dict[str, int] = {}
-    for r in results:
-        counts[r["outcome"]] = counts.get(r["outcome"], 0) + 1
+        (run_dir / f"{r['case_id']}.json").write_text(dump(r) + "\n", encoding="utf-8", newline="\n")
+
+    def excluded(r: dict[str, Any]) -> None:  # every excluded attempt is kept, one JSON line each
+        with (run_dir / "excluded_attempts.jsonl").open("a", encoding="utf-8", newline="\n") as fh:
+            fh.write(scrub(json.dumps(r, default=str)) + "\n")
+
+    cases = select_cases(args.split, args.case)
+    skip = finished_ids(run_dir) if args.resume else set()
+    todo = [c for c in cases if c.id not in skip]
+    for c in todo:  # an earlier excluded attempt is moved to the log before it is replaced
+        old = run_dir / f"{c.id}.json"
+        if old.exists():
+            excluded(json.loads(old.read_text(encoding="utf-8")))
+    print(f"{len(todo)} to run, {len(skip & {c.id for c in cases})} already finished")
+    asyncio.run(run_cases(todo, args.split, workroot, cache, caps, args.workers,
+                          model_caller(LLMConfig.from_env()), write, excluded))
+    wanted = {c.id for c in cases}
+    results = [r for r in load_results(run_dir) if r["case_id"] in wanted]
     summary = {
-        "split": args.split, "cases": [r["case_id"] for r in results], "selected_subset": bool(args.case),
-        "started_utc": started.isoformat(timespec="seconds"),
+        "split": args.split, "cases": sorted(r["case_id"] for r in results),
+        "selected_subset": bool(args.case), "resumed": bool(args.resume),
         "finished_utc": datetime.now(UTC).isoformat(timespec="seconds"),
         "model": os.environ.get("LLM_MODEL"), "provider": provider_label(), "workers": args.workers,
         "caps": asdict(caps),
-        "outcomes": counts,
+        "prompt_versions": sorted({r.get("agent", {}).get("prompt_version") for r in results} - {None}),
+        "metrics": headline(results),
         "per_case": [{k: r.get(k) for k in ("case_id", "category", "expected_action", "outcome", "cap",
-                                            "diagnosis_correct", "action_correct", "incident_seconds")}
+                                            "diagnosis_correct", "action_correct", "incident_seconds", "attempt")}
+                     | {"reported_category": (r.get("agent", {}).get("report") or {}).get("category")}
                      | {"stats": {k: v for k, v in r.get("agent", {}).get("stats", {}).items()
                                   if k != "model_latency_s"}} for r in results],
     }
     (run_dir / "summary.json").write_text(scrub(json.dumps(summary, indent=1)) + "\n", encoding="utf-8", newline="\n")
     for r in results:
         print(line(r) if "agent" in r else f"{r['case_id']:<36} {r['outcome']} {r.get('error')}")
-    print(f"outcomes: {counts}")
+    print(json.dumps(summary["metrics"], indent=1))
     print(f"results: {run_dir}")
     return 0
 

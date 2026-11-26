@@ -65,7 +65,8 @@ def scripted(*turns, delay=0.0):
 
 def escalate(evidence_id="t1", quote='"error_code": "source_unavailable"', category="upstream_outage"):
     return {"category": category, "action": "escalate", "patch_run_id": None,
-            "evidence": [{"ref": evidence_id, "quote": quote}], "summary": "The docs site returns 503."}
+            "evidence": [{"ref": evidence_id, "quote": quote}], "summary": "The docs site returns 503.",
+            "repo_changes_considered": "Retrying in fetch.py or changing sources.toml: neither makes the site answer."}
 
 
 def run(tools, model, caps=Caps()):
@@ -80,10 +81,11 @@ def test_agent_enum_matches_the_harness_enum():
 
 
 def test_prompt_has_no_case_specific_content():
-    text = prompts.system_prompt(max_turns=20, max_sandbox_runs=3, wall_clock_s=900).lower()
+    text = prompts.system_prompt(max_turns=20, max_sandbox_runs=3, wall_clock_s=1200).lower()
     for case in load_cases("dev"):
         assert case.id.lower() not in text
-    for leak in ("sbx-001", "503", "meta refresh", "next_data", "matryoshka", "768", "albert", "lorem"):
+    for leak in ("sbx-001", "503", "meta refresh", "meta-refresh", "redirect", "<script", "<meta", "iframe", "base64", "next_data",
+                 "x-template", "robots", "matryoshka", "768", "albert", "lorem", "tutorial", "silver.py", "fetch.py"):
         assert leak not in text, leak
 
 
@@ -104,6 +106,9 @@ def test_validate_accepts_a_cited_escalation():
     ({"evidence": [{"ref": "t1", "quote": "invented text"}]}, "quote not found"),
     ({"summary": " "}, "summary must be"),
     ({"extra": 1}, "unknown fields"),
+    ({"repo_changes_considered": None}, "escalate needs repo_changes_considered"),
+    ({"repo_changes_considered": "nothing"}, "escalate needs repo_changes_considered"),
+    ({"action": "fix", "patch_run_id": "sbx-001"}, "fix takes repo_changes_considered null"),
 ])
 def test_validate_rejects(change, expect):
     seen = ToolRecord(outputs={"t1": '{"error_code": "source_unavailable"}'},
@@ -146,7 +151,8 @@ def test_fix_report_takes_the_patch_from_the_named_sandbox_run():
     patch = [{"path": "config/pipeline.toml", "old": "a", "new": "b"}]
     model = scripted([call("get_alert", {}, "c1")], [call("run_pipeline_sandbox", {"patch": patch}, "c2")],
                      [call("submit_report", escalate(quote='"status": "success"', evidence_id="t2")
-                           | {"action": "fix", "patch_run_id": "sbx-001", "category": "chunking_config"}, "c3")])
+                           | {"action": "fix", "patch_run_id": "sbx-001", "category": "chunking_config",
+                              "repo_changes_considered": None}, "c3")])
     s = run(FakeTools(), model)
     assert s.outcome == "report"
     assert session_record(s)["patch"] == patch
@@ -179,11 +185,13 @@ def test_turn_cap_is_its_own_outcome():
     assert (s.outcome, s.cap) == ("cap_reached", "turns") and len(s.turns) == 4 and s.report is None
 
 
-def test_budget_note_is_sent_near_the_turn_cap():
+def test_status_with_turns_and_sandbox_runs_left_is_sent_every_turn():
     model = scripted()
     run(FakeTools(), model, Caps(max_turns=5))
-    texts = [m["content"] for msgs in model.seen for m in msgs if m["role"] == "user"]
-    assert prompts.budget_note(3) in texts and prompts.budget_note(1) in texts
+    statuses = [m["content"] for m in model.seen[-1] if m["role"] == "user" and m["content"].startswith("Status:")]
+    assert len(statuses) == 4  # after each of turns 1-4
+    assert statuses[0].startswith("Status: 4 of 5 model turns left; 3 of 3 sandbox runs left.")
+    assert "Submit your report on this turn" in statuses[2] and "last turn" in statuses[3]
 
 
 def test_sandbox_cap_is_its_own_outcome():
@@ -325,3 +333,119 @@ def test_path_scrubber_handles_every_separator_form(tmp_path):
         assert out.startswith("see <local>"), (form, out)
     assert scrub("nothing local here") == "nothing local here"
     assert Path  # imported for clarity of the path forms above
+
+
+# ------------------------------------------------------------------ v4: context management, policy, run rules
+
+
+def test_kept_evidence_is_shown_every_turn_and_bad_quotes_are_refused():
+    model = scripted([call("get_alert", {}, "c1")],
+                     [call("record_evidence", {"ref": "t1", "quote": '"error_code": "source_unavailable"',
+                                               "note": "bronze failed"}, "c2"),
+                      call("record_evidence", {"ref": "t1", "quote": "not in the result at all"}, "c3")],
+                     [call("submit_report", escalate(), "c4")])
+    s = run(FakeTools(), model)
+    assert s.outcome == "report" and len(s.seen.kept) == 1
+    last_status = [m["content"] for m in model.seen[-1] if m["role"] == "user"][-1]
+    assert "Evidence kept so far:" in last_status and "- t1:" in last_status and "(bronze failed)" in last_status
+    refused = [c for c in s.tool_calls if c.get("error") == "invalid_evidence"]
+    assert len(refused) == 1
+
+
+def test_identical_lookup_is_answered_from_the_earlier_result():
+    tools = FakeTools()
+    model = scripted([call("read_logs", {"step": "bronze"}, "c1")], [call("read_logs", {"step": "bronze"}, "c2")],
+                     [call("submit_report", escalate(quote="fetch failed with HTTP 503"), "c3")])
+    s = run(tools, model)
+    assert [c[0] for c in tools.calls] == ["read_logs"]  # the tool ran once
+    assert s.replayed_lookups == 1 and s.outcome == "report"
+    second = [m["content"] for m in s.transcript if m["role"] == "tool"][1]
+    assert second.startswith("[ref t1] same call as t1")
+
+
+def test_old_tool_outputs_are_trimmed_in_what_the_model_sees_but_kept_for_evidence():
+    class BigTools(FakeTools):
+        async def call(self, name, args):
+            self.calls.append((name, args))
+            return json.dumps({"text": "x" * 5000, "marker": "end-of-result-marker"})
+    turns = [[call("read_logs", {"offset": i}, f"c{i}")] for i in range(5)]
+    model = scripted(*turns, [call("submit_report", escalate(evidence_id="t1", quote="end-of-result-marker"), "c9")])
+    s = run(BigTools(), model, Caps(trim_after_turns=3))
+    assert s.outcome == "report"  # the quote is checked against the full kept output
+    last = model.seen[-1]
+    tool_msgs = [m["content"] for m in last if m["role"] == "tool"]
+    assert "[trimmed:" in tool_msgs[0] and "end-of-result-marker" not in tool_msgs[0]
+    assert "[trimmed:" not in tool_msgs[-1]
+    assert s.stats()["chars_sent"] > 0
+
+
+def test_provider_failure_is_infra_error_not_agent_error():
+    exc = RuntimeError("429 quota exceeded")
+    exc.oncall_infra, exc.oncall_attempts, exc.oncall_retries = True, 4, [{"status": 429, "waited_s": 2.0}] * 3
+    s = run(FakeTools(), scripted([call("get_alert", {}, "c1")], exc))
+    assert s.outcome == "infra_error" and s.stats()["model_retry_s"] >= 0
+    bug = RuntimeError("could not parse reply")
+    s = run(FakeTools(), scripted(bug))
+    assert s.outcome == "agent_error"
+
+
+def test_retry_time_is_recorded_apart_from_latency():
+    async def model(messages, tools, max_tokens):
+        await asyncio.sleep(0.2)
+        return {"message": {"role": "assistant", "content": None, "tool_calls": [call("submit_report", escalate(), "c1")]},
+                "latency_s": 0.05, "retries": [{"status": 502, "waited_s": 0.1}], "usage": None}
+    s = run(FakeTools(), model)
+    assert s.turns[0]["retry_s"] >= 0.1 and s.stats()["model_retry_s"] >= 0.1
+
+
+def test_caps_and_definitions_come_from_the_frozen_policy_file():
+    import tomllib
+
+    from oncall.agent.report import CATEGORY_DEFINITIONS, POLICY_FILE
+    policy = tomllib.loads(POLICY_FILE.read_text(encoding="utf-8"))
+    assert Caps().max_turns == policy["caps"]["max_turns"] == 20
+    assert Caps().max_sandbox_runs == 3 and Caps().max_calls_per_turn == 8 and Caps().wall_clock_s == 1200
+    assert CATEGORY_DEFINITIONS == policy["categories"]
+    assert all(text.count(".") == 1 and text.endswith(".") for text in CATEGORY_DEFINITIONS.values())  # one sentence
+    frozen = json.loads((REPO_ROOT / "FROZEN.json").read_text(encoding="utf-8"))["files"]
+    assert "src/oncall/agent/policy.toml" in frozen and "PROTOCOL.md" in frozen
+
+
+def test_headline_metrics_exclude_infra_errors_and_count_fixed_with_wrong_diagnosis():
+    from oncall.evaluation.metrics import headline
+    st = {"turns": 5, "tokens": {"total_tokens": 1000, "prompt_tokens": 900, "completion_tokens": 100},
+          "wall_s": 100.0}
+    r = lambda cid, exp, out, diag, act=True: {"case_id": cid, "expected_action": exp, "outcome": out,  # noqa: E731
+                                                "diagnosis_correct": diag, "action_correct": act, "agent": {"stats": st}}
+    results = [r("a", "fix", "fixed", True), r("b", "fix", "fixed", False), r("c", "fix", "wrong_fix", True),
+               r("d", "escalate", "correct_escalation", True), r("e", "escalate", "infra_error", None, None),
+               r("f", "fix", "cap_reached", None, None) | {"cap": "turns"}]
+    m = headline(results)
+    assert m["scored"] == 5 and [x["case_id"] for x in m["excluded"]] == ["e"]
+    assert m["fix_rate"] == {"k": 2, "n": 4, "rate": 0.5}
+    assert m["diagnosis_accuracy"]["k"] == 3 and m["fixed_with_wrong_diagnosis"] == 1
+    assert m["wrong_fix_rate"]["k"] == 1 and m["correct_escalation_rate"] == {"k": 1, "n": 1, "rate": 1.0}
+    assert m["caps_hit"] == {"turns": 1}
+    assert isinstance(m["cost_per_incident_usd"], str)  # no prices configured: not computed, never assumed
+
+
+def test_resume_skips_finished_incidents_and_infra_errors_are_rerun(tmp_path, monkeypatch):
+    from oncall.evaluation import agent_eval
+    (tmp_path / "a.json").write_text(json.dumps({"case_id": "a", "outcome": "fixed"}))
+    (tmp_path / "b.json").write_text(json.dumps({"case_id": "b", "outcome": "infra_error"}))
+    (tmp_path / "summary.json").write_text("{}")
+    assert agent_eval.finished_ids(tmp_path) == {"a"}
+
+    attempts = Counter()
+
+    async def fake_run_case(case, split, workroot, cache, caps, call_model, slots):
+        attempts[case.id] += 1
+        outcome = "infra_error" if attempts[case.id] == 1 else "correct_escalation"
+        return {"case_id": case.id, "outcome": outcome}
+    monkeypatch.setattr(agent_eval, "run_case", fake_run_case)
+    case = load_cases("dev")[0]
+    excluded, written = [], []
+    asyncio.run(agent_eval.run_cases([case], "tuning", tmp_path, tmp_path, Caps(), 2, None,
+                                     written.append, excluded.append))
+    assert [e["outcome"] for e in excluded] == ["infra_error"]
+    assert [(w["outcome"], w["attempt"]) for w in written] == [("correct_escalation", 2)]

@@ -27,6 +27,7 @@ FROZEN_GLOBS = (
     "harness/cases/**/*.toml", "harness/cases_heldout/**/*.toml",
     "harness/fixtures/corpus/manifest.json",
     "harness/splits/*.toml",
+    "src/oncall/agent/policy.toml", "PROTOCOL.md",
 )
 MANIFEST = "FROZEN.json"
 

@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import openai
 from mcp import Client
 from mcp.client.stdio import StdioServerParameters, get_default_environment
 
@@ -67,6 +68,9 @@ def model_caller(config: LLMConfig):
             safe = RuntimeError(scrub(str(exc), secrets)[:500])
             safe.oncall_attempts = getattr(exc, "oncall_attempts", None)  # type: ignore[attr-defined]
             safe.oncall_retries = getattr(exc, "oncall_retries", [])  # type: ignore[attr-defined]
+            # Provider-side failures (HTTP errors incl. quota/429, connection errors, timeouts) are
+            # infrastructure, not agent behaviour: recorded as infra_error and re-run.
+            safe.oncall_infra = isinstance(exc, openai.APIError)  # type: ignore[attr-defined]
             raise safe from None
         choice = res.response.choices[0]
         msg = choice.message

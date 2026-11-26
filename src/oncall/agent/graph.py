@@ -3,13 +3,21 @@
 The graph is provider- and transport-agnostic: it takes a `call_model` function (one chat
 completion with tools) and a `ToolPort` (the MCP client in production, a fake in tests).
 Everything that is counted per incident (turns, tokens, tool calls, retries, sandbox runs,
-wall time) and the full transcript live in Session.
+wall time, time spent in model-request retries) and the full transcript live in Session.
 
 Outcomes (Session.outcome):
     report          a valid submit_report was accepted
     cap_reached     a cap was hit (Session.cap names it: turns, sandbox_runs or wall_clock)
     invalid_output  submit_report was invalid twice (one retry is allowed)
-    agent_error     the model endpoint failed after its retries, or another error stopped the loop
+    infra_error     the model provider failed (errors, quota, timeouts) after its retries;
+                    excluded from accuracy and re-run
+    agent_error     anything else that stopped the loop (a bug, a malformed reply)
+
+Context management: every tool result is labelled [ref tN]. Results older than
+Caps.trim_after_turns turns are cut to a short preview in what the model is sent (the full text is
+kept for evidence checks and the transcript); quotes kept with record_evidence stay visible in the
+status message sent every turn; an identical repeat of an earlier lookup is answered from the
+earlier result instead of calling the tool again.
 """
 
 from __future__ import annotations
@@ -25,20 +33,25 @@ from typing import Annotated, Any, Protocol, TypedDict
 from langgraph.graph import END, START, StateGraph
 
 from oncall.agent import prompts
-from oncall.agent.report import SUBMIT_TOOL, SUBMIT_TOOL_NAME, SandboxRun, ToolRecord, parse_arguments, validate
+from oncall.agent.report import (EVIDENCE_TOOL, EVIDENCE_TOOL_NAME, POLICY, SUBMIT_TOOL, SUBMIT_TOOL_NAME,
+                                 SandboxRun, ToolRecord, evidence_problem, normalise_ref, parse_arguments, validate)
 
 SANDBOX_TOOL = "run_pipeline_sandbox"
+NEVER_REPLAYED = {SANDBOX_TOOL}  # every sandbox request is a new run
 FORMAT_RETRIES = 1
+PREVIEW_CHARS = 300
+_FROZEN_CAPS = POLICY["caps"]
 
 
 @dataclass(frozen=True)
 class Caps:
-    max_turns: int = 20
-    max_sandbox_runs: int = 3
-    wall_clock_s: int = 900
-    max_calls_per_turn: int = 8
+    max_turns: int = _FROZEN_CAPS["max_turns"]
+    max_sandbox_runs: int = _FROZEN_CAPS["max_sandbox_runs"]
+    wall_clock_s: int = _FROZEN_CAPS["wall_clock_s"]
+    max_calls_per_turn: int = _FROZEN_CAPS["max_calls_per_turn"]
     max_tokens: int = 4096  # per model reply
-    context_chars: int = 240_000  # older tool outputs are elided beyond this
+    trim_after_turns: int = 3  # tool outputs older than this many turns are sent as a preview
+    context_chars: int = 240_000  # backstop: oldest tool outputs are elided beyond this
 
 
 class ToolPort(Protocol):
@@ -47,7 +60,7 @@ class ToolPort(Protocol):
     async def call(self, name: str, args: dict[str, Any]) -> str: ...
 
 
-# call_model(messages, tools, max_tokens) -> {"message": {...}, "usage": {...}, "latency_s", "attempts", "retries"}
+# call_model(messages, tools, max_tokens) -> {"message", "usage", "latency_s", "attempts", "retries", ...}
 ModelFn = Callable[[list[dict[str, Any]], list[dict[str, Any]], int], Awaitable[dict[str, Any]]]
 
 
@@ -59,9 +72,14 @@ class Session:
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
     transcript: list[dict[str, Any]] = field(default_factory=list)  # every message, in order
     seen: ToolRecord = field(default_factory=ToolRecord)
+    result_turn: dict[str, int] = field(default_factory=dict)  # tool_call_id -> turn it answered
+    result_ref: dict[str, str] = field(default_factory=dict)  # tool_call_id -> tN
+    lookup_cache: dict[str, str] = field(default_factory=dict)  # name+args -> ref
     format_retries: int = 0
     invalid_tool_args: int = 0
     no_tool_call_turns: int = 0
+    replayed_lookups: int = 0
+    chars_sent: int = 0  # characters of message content sent to the model, summed over turns
     outcome: str | None = None
     cap: str | None = None
     report: dict[str, Any] | None = None
@@ -75,6 +93,9 @@ class Session:
         if self.outcome is None:
             self.outcome, self.cap, self.error = outcome, cap, error
         return self.outcome
+
+    def sandbox_left(self) -> int:
+        return self.caps.max_sandbox_runs - len(self.seen.sandbox_runs)
 
     def stats(self) -> dict[str, Any]:
         usage_keys = ("prompt_tokens", "completion_tokens", "total_tokens")
@@ -93,9 +114,13 @@ class Session:
             "max_calls_in_one_turn": max((len(t["tool_calls"]) for t in self.turns), default=0),
             "sandbox_runs": len(self.seen.sandbox_runs),
             "http_retries": sum(len(t.get("retries") or []) for t in self.turns),
+            "model_retry_s": round(sum(t.get("retry_s") or 0 for t in self.turns), 1),
             "format_retries": self.format_retries,
             "invalid_tool_args": self.invalid_tool_args,
             "no_tool_call_turns": self.no_tool_call_turns,
+            "replayed_lookups": self.replayed_lookups,
+            "evidence_kept": len(self.seen.kept),
+            "chars_sent": self.chars_sent,
             "model_latency_s": [t["latency_s"] for t in self.turns],
             "wall_s": round(self.elapsed(), 1),
         }
@@ -105,25 +130,38 @@ class State(TypedDict):
     messages: Annotated[list[dict[str, Any]], operator.add]
 
 
-def _model_view(messages: list[dict[str, Any]], limit: int, keep_last: int = 6) -> list[dict[str, Any]]:
-    """Elide the oldest tool outputs once the conversation exceeds `limit` characters."""
-    total = sum(len(m.get("content") or "") for m in messages)
-    if total <= limit:
-        return messages
-    view = [dict(m) for m in messages]
-    tool_idx = [i for i, m in enumerate(view) if m["role"] == "tool"][:-keep_last or None]
-    for i in tool_idx:
-        if total <= limit:
-            break
-        old = len(view[i]["content"])
-        view[i]["content"] = '{"elided": "older output removed to save context; call the tool again if needed"}'
-        total -= old - len(view[i]["content"])
+def model_view(session: Session, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """What the model is sent: old tool outputs trimmed to a preview, then a size backstop."""
+    caps, now = session.caps, len(session.turns)
+    view = []
+    for m in messages:
+        if m["role"] == "tool" and now - session.result_turn.get(m["tool_call_id"], now) >= caps.trim_after_turns:
+            content = m["content"]
+            if len(content) > PREVIEW_CHARS + 120:
+                ref = session.result_ref.get(m["tool_call_id"], "?")
+                m = m | {"content": content[:PREVIEW_CHARS] + f"\n[trimmed: {len(content)} characters; the full "
+                                                              f"result {ref} is kept for evidence checks]"}
+        view.append(m)
+    total = sum(len(m.get("content") or "") for m in view)
+    if total > caps.context_chars:
+        tool_idx = [i for i, m in enumerate(view) if m["role"] == "tool"][:-6]
+        for i in tool_idx:
+            if total <= caps.context_chars:
+                break
+            old = len(view[i]["content"])
+            view[i] = view[i] | {"content": '{"elided": "older output removed to save context"}'}
+            total -= old - len(view[i]["content"])
     return view
+
+
+def lookup_key(name: str, args: dict[str, Any]) -> str:
+    return name + json.dumps(args, sort_keys=True, default=str)
 
 
 def build_graph(session: Session, tools: ToolPort, call_model: ModelFn):
     caps = session.caps
-    specs = [*tools.specs, SUBMIT_TOOL]
+    specs = [*tools.specs, EVIDENCE_TOOL, SUBMIT_TOOL]
+    server_tools = {s["function"]["name"] for s in tools.specs}
 
     def record(*msgs: dict[str, Any]) -> list[dict[str, Any]]:
         session.transcript.extend(msgs)
@@ -136,22 +174,32 @@ def build_graph(session: Session, tools: ToolPort, call_model: ModelFn):
         if session.elapsed() >= caps.wall_clock_s:
             session.stop("cap_reached", "wall_clock")
             return {"messages": []}
+        view = model_view(session, state["messages"])
+        session.chars_sent += sum(len(m.get("content") or "") for m in view)
+        t0 = time.monotonic()
         try:
-            reply = await call_model(_model_view(state["messages"], caps.context_chars), specs, caps.max_tokens)
+            reply = await call_model(view, specs, caps.max_tokens)
         except Exception as exc:
+            spent = time.monotonic() - t0
             session.turns.append({"turn": len(session.turns) + 1, "failed": True, "latency_s": None,
                                   "attempts": getattr(exc, "oncall_attempts", None),
-                                  "retries": getattr(exc, "oncall_retries", []), "tool_calls": []})
-            session.stop("agent_error", error=f"{type(exc).__name__}: {str(exc)[:300]}")
+                                  "retries": getattr(exc, "oncall_retries", []), "retry_s": round(spent, 2),
+                                  "tool_calls": []})
+            outcome = "infra_error" if getattr(exc, "oncall_infra", False) else "agent_error"
+            session.stop(outcome, error=f"{type(exc).__name__}: {str(exc)[:300]}")
             return {"messages": []}
+        spent = time.monotonic() - t0
         message = reply["message"]
         for i, tc in enumerate(message.get("tool_calls") or []):  # some providers omit or repeat ids
             used = {c["id"] for c in session.tool_calls} | {c["id"] for c in message["tool_calls"][:i]}
             if not tc.get("id") or tc["id"] in used:
                 tc["id"] = f"call_{len(session.turns) + 1}_{i}"
-        session.turns.append({"turn": len(session.turns) + 1, "latency_s": reply.get("latency_s"),
+        latency = reply.get("latency_s")
+        session.turns.append({"turn": len(session.turns) + 1, "latency_s": latency,
                               "usage": reply.get("usage"), "attempts": reply.get("attempts"),
                               "retries": reply.get("retries") or [],
+                              # time in failed attempts and backoff waits, apart from the successful request
+                              "retry_s": round(max(0.0, spent - (latency or spent)), 2) if reply.get("retries") else 0.0,
                               "finish_reason": reply.get("finish_reason"),
                               "tool_calls": [tc["function"]["name"] for tc in message.get("tool_calls") or []]})
         return {"messages": record(message)}
@@ -163,12 +211,20 @@ def build_graph(session: Session, tools: ToolPort, call_model: ModelFn):
         out: list[dict[str, Any]] = []
         if not calls:
             session.no_tool_call_turns += 1
-            return {"messages": record({"role": "user", "content": prompts.NO_TOOL_CALL_NUDGE})}
+            return {"messages": record({"role": "user", "content": prompts.NO_TOOL_CALL_NUDGE + "\n" + status()})}
 
         def reply(tc: dict[str, Any], content: str, **meta: Any) -> None:
             out.append({"role": "tool", "tool_call_id": tc["id"], "content": content})
+            session.result_turn[tc["id"]] = turn
+            if meta.get("ref"):
+                session.result_ref[tc["id"]] = meta["ref"]
             session.tool_calls.append({"turn": turn, "id": tc["id"], "name": tc["function"]["name"],
                                        "output_chars": len(content), **meta})
+
+        def new_ref(text: str) -> str:
+            ref = f"t{len(session.seen.outputs) + 1}"
+            session.seen.outputs[ref] = text
+            return ref
 
         submit = [tc for tc in calls if tc["function"]["name"] == SUBMIT_TOOL_NAME]
         lookups = [tc for tc in calls if tc["function"]["name"] != SUBMIT_TOOL_NAME]
@@ -183,11 +239,20 @@ def build_graph(session: Session, tools: ToolPort, call_model: ModelFn):
                 session.invalid_tool_args += 1
                 reply(tc, json.dumps({"error": problem}), args=None, error="invalid_arguments")
                 continue
-            if name not in {s["function"]["name"] for s in tools.specs}:
+            if name == EVIDENCE_TOOL_NAME:
+                bad = evidence_problem(args, session.seen)
+                if bad:
+                    reply(tc, json.dumps({"kept": False, "problem": bad}), args=args, error="invalid_evidence")
+                else:
+                    session.seen.kept.append({"ref": normalise_ref(args["ref"]), "quote": args["quote"],
+                                              "note": str(args.get("note") or "")[:200]})
+                    reply(tc, json.dumps({"kept": True, "evidence_kept": len(session.seen.kept)}), args=args)
+                continue
+            if name not in server_tools:
                 session.invalid_tool_args += 1
                 reply(tc, json.dumps({"error": f"unknown tool {name!r}"}), args=args, error="unknown_tool")
                 continue
-            if name == SANDBOX_TOOL and len(session.seen.sandbox_runs) >= caps.max_sandbox_runs:
+            if name == SANDBOX_TOOL and session.sandbox_left() <= 0:
                 reply(tc, json.dumps({"error": "sandbox run cap reached"}), args=args, error="cap")
                 session.stop("cap_reached", "sandbox_runs")
                 answered = {m["tool_call_id"] for m in out}
@@ -195,6 +260,13 @@ def build_graph(session: Session, tools: ToolPort, call_model: ModelFn):
                     if rest["id"] not in answered:
                         reply(rest, json.dumps({"error": "not run: the incident ended"}), error="not_run")
                 return {"messages": record(*out)}
+            key = lookup_key(name, args)
+            if name not in NEVER_REPLAYED and key in session.lookup_cache:
+                earlier = session.lookup_cache[key]
+                session.replayed_lookups += 1
+                reply(tc, f"[ref {earlier}] same call as {earlier}; its result has not changed:\n"
+                          f"{session.seen.outputs[earlier]}", args=args, ref=earlier, replayed=True)
+                continue
             started = time.perf_counter()
             text = await tools.call(name, args)
             meta: dict[str, Any] = {"args": args, "duration_s": round(time.perf_counter() - started, 2)}
@@ -207,8 +279,10 @@ def build_graph(session: Session, tools: ToolPort, call_model: ModelFn):
             if name == SANDBOX_TOOL and isinstance(parsed, dict) and parsed.get("run_id"):
                 session.seen.sandbox_runs[parsed["run_id"]] = SandboxRun(parsed["run_id"], args.get("patch") or [],
                                                                          parsed.get("status"))
-            ref = f"t{len(session.seen.outputs) + 1}"
-            session.seen.outputs[ref] = text
+                session.lookup_cache.clear()  # a new run changes what listings under sandbox/ return
+            ref = new_ref(text)
+            if name not in NEVER_REPLAYED and "error" not in meta:
+                session.lookup_cache[key] = ref
             reply(tc, f"[ref {ref}]\n{text}", ref=ref, **meta)
 
         for extra in submit[1:]:
@@ -234,10 +308,14 @@ def build_graph(session: Session, tools: ToolPort, call_model: ModelFn):
                           error="invalid_report")
                     session.stop("invalid_output")
         out_msgs = record(*out)
-        left = caps.max_turns - len(session.turns)
-        if session.outcome is None and left in (3, 1):
-            out_msgs += record({"role": "user", "content": prompts.budget_note(left)})
+        if session.outcome is None:
+            out_msgs += record({"role": "user", "content": status()})
         return {"messages": out_msgs}
+
+    def status() -> str:
+        return prompts.status_message(turns_used=len(session.turns), max_turns=caps.max_turns,
+                                      sandbox_left=session.sandbox_left(), max_sandbox=caps.max_sandbox_runs,
+                                      kept=session.seen.kept)
 
     def after_model(state: State) -> str:
         return END if session.outcome else "tools"
@@ -257,7 +335,7 @@ def build_graph(session: Session, tools: ToolPort, call_model: ModelFn):
 async def run_agent(tools: ToolPort, call_model: ModelFn, caps: Caps = Caps()) -> Session:
     session = Session(caps)
     system = prompts.system_prompt(max_turns=caps.max_turns, max_sandbox_runs=caps.max_sandbox_runs,
-                                   wall_clock_s=caps.wall_clock_s)
+                                   wall_clock_s=caps.wall_clock_s, trim_after_turns=caps.trim_after_turns)
     first = [{"role": "system", "content": system}, {"role": "user", "content": prompts.FIRST_USER_MESSAGE}]
     session.transcript.extend(first)
     app = build_graph(session, tools, call_model)
@@ -281,6 +359,7 @@ def session_record(session: Session) -> dict[str, Any]:
         "patch": (session.seen.sandbox_runs[session.report["patch_run_id"]].patch
                   if session.report and session.report.get("action") == "fix" else None),
         "report_problems": session.report_problems,
+        "evidence_kept": session.seen.kept,
         "stats": session.stats(),
         "turns": session.turns, "tool_calls": session.tool_calls,
         "sandbox_runs": {k: {"status": v.status, "patch": v.patch} for k, v in session.seen.sandbox_runs.items()},

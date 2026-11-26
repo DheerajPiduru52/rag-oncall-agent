@@ -103,42 +103,99 @@ official MCP Python SDK. Tools: `get_alert`, `get_run_metadata`, `read_logs`, `g
 
 ## Agent (eval mode)
 
-`python -m oncall.evaluation.agent_eval --split tuning|validation [--case ID]` prepares each
-incident, runs the agent against it and scores the result locally. Eval mode never opens a pull
-request (live mode comes later). The agent is a LangGraph loop (`src/oncall/agent/graph.py`): the
-model asks for tool calls, the MCP server (stdio subprocess) answers them, and the loop ends when a
-report is accepted or a cap is hit.
+`python -m oncall.evaluation.agent_eval --split tuning|validation [--case ID] [--resume DIR]`
+prepares each incident, runs the agent against it and scores the result locally. Eval mode never
+opens a pull request (live mode comes later). The agent is a LangGraph loop
+(`src/oncall/agent/graph.py`): the model asks for tool calls, the MCP server (stdio subprocess)
+answers them, and the loop ends when a report is accepted or a cap is hit. The evaluation protocol
+for the final runs is pre-registered in [`PROTOCOL.md`](PROTOCOL.md) (frozen).
 
 - **Tuning and validation split.** The 33 development cases are split 16 / 17 in
   `harness/splits/dev.toml`, stratified by failure type (and severity for retrieval drops) with a
   fixed seed. The split is frozen. Prompts are iterated on the tuning set only, and results are
-  reported per set. Held-out cases cannot be selected by this tool.
-- **What the prompts contain** (`src/oncall/agent/prompts.py`, `src/oncall/agent/report.py`): a
-  short description of the pipeline and of the virtual paths; a general investigation method (read
-  the alert, gather evidence from runs, logs, checks, the monitor, the code and recent commits,
-  separate symptoms from causes, decide whether the cause is inside the repository or outside it,
-  test a minimal patch in the sandbox and confirm checks and monitor, otherwise escalate); a
-  one-sentence definition of each of the six categories; the decision rule that the first four are
-  fixed and outage and corrupted-source incidents are escalated; the report format; and the budget.
-  They contain no per-category fix recipes and nothing about any particular case
-  (`tests/test_agent.py` checks that no case id appears in them).
+  reported per set. Held-out cases cannot be selected by this tool. ret-05 and ret-07 are in the
+  validation set, so no prompt tuning has touched them.
+- **Categories, defined by their effect on the data** (`src/oncall/agent/policy.toml`, frozen),
+  one sentence each:
+  - html_structure_change: the source still serves its content, but the text the pipeline
+    fetches and extracts from it is missing or wrong.
+  - embedding_dimension_mismatch: the embedding vectors do not have the width the index expects.
+  - chunking_config: chunks are malformed (wrong size, empty, or badly split) or cannot be
+    produced at all.
+  - retrieval_quality_drop: chunks are well-formed, but the content that gets indexed, or how it
+    is embedded, is missing or degraded.
+  - upstream_outage: a source or service the pipeline depends on is unreachable or returns
+    errors, so pages or the model cannot be retrieved.
+  - corrupted_source: the source serves pages whose own content is blank, broken, truncated or
+    wrong.
+
+  retrieval_quality_drop is the one symptom-based category: degraded indexed content is also an
+  effect of html_structure_change and corrupted_source, so it overlaps with those cause-based
+  categories, and the agent has to find which applies.
+- **How the definitions were settled.** The first definitions described code locations. After
+  the two 4-case development runs, and before any full tuning run or any validation run, they were
+  rewritten as effects on the data, because ret-05, ret-07 and held-out chunk-07 all edit the same
+  loop in `src/oncall/pipeline/silver.py` (ret-05 drops chunks under 1000 characters, ret-07 drops
+  each page's last chunk, chunk-07 slices every chunk empty), so a location-based definition could
+  not separate them. The definitions were then revised once, after a consistency check against all
+  40 case labels, held-out included, with no agent involved. The two definitions that changed:
+  - chunking_config, before: "the chunks themselves are malformed (wrong size, empty, or badly
+    split)"; after: "chunks are malformed (wrong size, empty, or badly split) or cannot be produced
+    at all". chunk-03, chunk-04 and chunk-05 stop the chunker before any chunk exists.
+  - retrieval_quality_drop, before: "chunks are well-formed and structural checks pass, but
+    indexed content is missing or degraded"; after: "chunks are well-formed, but the content that
+    gets indexed, or how it is embedded, is missing or degraded". The first version was a
+    detection criterion, and ret-03 fails the chunk-count check.
+
+  With the revised definitions all 40 labels fit; there is no label-definition mismatch. One case
+  is borderline: outage-06 (truncated model weights in the local cache, hub unreachable) is
+  labelled upstream_outage, but its truncated weights also read as corrupted content. Both
+  categories are escalate categories, so the borderline does not change the correct action.
+- **Operating policy.** html_structure_change, embedding_dimension_mismatch, chunking_config and
+  retrieval_quality_drop are fixed in the repository; upstream_outage and corrupted_source are
+  always escalated. The prompt states this, so action accuracy follows category accuracy.
+- **What the prompts contain** (`src/oncall/agent/prompts.py`, version v4, with its change log):
+  a short description of the pipeline and of the virtual paths; a general investigation method
+  (read the alert, gather evidence from runs, logs, checks, the monitor, the code and recent
+  commits, separate symptoms from causes, decide whether the cause is inside the repository or
+  outside it, test a minimal patch in the sandbox and confirm checks and monitor, otherwise
+  escalate after listing the repo changes considered); general budget guidance (plan before
+  browsing, read each file once, keep evidence with `record_evidence`, submit before the last
+  turn); the six definitions above; the operating policy; the report format; and the budget. They
+  contain no per-category fix recipes and nothing about any particular case or failure mechanism
+  (`tests/test_agent.py` checks for case ids and mechanism words).
 - **Structured report.** The agent finishes with `submit_report`: category (fixed enum), action
   (fix or escalate), `patch_run_id` (the sandbox run whose patch is the fix; it must have
   succeeded, and the patch is taken from that run, not retyped), 1 to 8 evidence items (the
   `[ref tN]` label of an earlier tool result plus a 12 to 300 character quote that must appear in
-  that result), and a summary. An invalid report gets one retry with the problems listed; a second
-  invalid report ends the incident as `invalid_output`. If the invalid report came on the last
-  allowed turn, there is no turn left for the retry and the outcome is `cap_reached` (turns).
-- **Caps per incident:** 20 model turns, 3 sandbox runs, 15 minutes wall clock, 8 tool calls per
-  turn. Hitting a cap ends the incident as `cap_reached` with the cap named; it is never counted as
-  an escalation. A fourth sandbox request ends the incident at once, and any other calls in that
-  turn, a report included, are not run. Several lookups may be requested in one turn.
+  that result), `repo_changes_considered` (required for an escalation: the changes inside the repo
+  considered and why none can restore the pipeline) and a summary. An invalid report gets one retry
+  with the problems listed; a second invalid report ends the incident as `invalid_output`. If the
+  invalid report came on the last allowed turn, there is no turn left for the retry and the outcome
+  is `cap_reached` (turns).
+- **Caps per incident (frozen in `policy.toml`):** 20 model turns, 3 sandbox runs, 8 tool calls
+  per turn, 20 minutes wall clock. Hitting a cap ends the incident as `cap_reached` with the cap
+  named; it is never counted as an escalation. A fourth sandbox request ends the incident at once,
+  and any other calls in that turn, a report included, are not run. Several lookups may be
+  requested in one turn. After every turn the agent is told how many turns and sandbox runs remain.
+  Time spent in model-request retries (failed attempts and backoff waits) is recorded separately
+  from model latency.
+- **Context management.** Tool results older than 3 turns are sent to the model as a 300-character
+  preview (the full text stays in the record and is what evidence is checked against). Quotes kept
+  with `record_evidence` are repeated in the status message every turn. An identical repeat of an
+  earlier lookup is answered from the earlier result without calling the tool (cleared after each
+  sandbox run).
+- **Provider failures.** An incident ended by the model provider (HTTP error, quota limit or
+  timeout after the client's retries) is recorded as `infra_error`, excluded from every metric,
+  logged in `excluded_attempts.jsonl` and re-run (up to 2 times; `--resume DIR` re-runs any that
+  remain and skips finished incidents).
 - **Guard.** The eval process and the MCP server run with `ONCALL_AGENT=1`, so the freeze-manifest
   writer and the re-baseline script refuse to run. The MCP server is started with a minimal
   environment that never contains the `LLM_*` variables.
-- **Records.** Each incident writes one JSON file under `results/agent/<split>-<time>/` with the
-  outcome, the report, the patch, turns, tokens, tool calls (with arguments and output sizes),
-  model-request retries, report retries, wall time and the full transcript.
+- **Records.** Each incident writes one JSON file under `results/agent/<split>-<time>/` as soon as
+  it finishes, with the outcome, the report, the patch, turns, tokens, tool calls (with arguments
+  and output sizes), model-request retries and their time, report retries, wall time and the full
+  transcript. `summary.json` holds the headline metrics defined in `PROTOCOL.md`.
 
 First tuning runs (4 tuning cases, one each of HTML change, dimension mismatch, subtle retrieval
 drop and outage; `results/agent/tuning-*`). These are development runs on 4 cases, not agent
@@ -151,8 +208,8 @@ accuracy:
 
 Run 1 failed on the report format: evidence cited provider tool-call ids, which the model never
 sees in result text, and it invented ids. v2 labels every tool result `[ref tN]` and evidence cites
-that label. After a code review, v3 adds a 12-character minimum for quotes; v3 has not been run
-yet. In run 2, model requests had p50 23.5 s and p90 42.0 s latency (65 requests); incidents
+that label. After a code review, v3 adds a 12-character minimum for quotes (never run on its own;
+v4 followed). In run 2, model requests had p50 23.5 s and p90 42.0 s latency (65 requests); incidents
 took 282 to 757 s and 10 to 20 turns.
 
 ## Failure harness
@@ -226,6 +283,12 @@ Freeze log:
 - 2026-11-25: added `harness/splits/dev.toml` (tuning / validation split of the development
   cases) to the manifest, written before the agent's first run. No previously frozen file changed
   (all 51 earlier hashes identical), so no re-validation was needed for it.
+- 2026-11-25: added `src/oncall/agent/policy.toml` (the six effect-based category definitions and
+  the caps: 20 turns, 3 sandbox runs, 8 calls per turn, 20 minutes) and `PROTOCOL.md` (the
+  pre-registered protocol for the final runs) to the manifest, after the 4-case development runs and
+  before the first full tuning run. The definitions were revised once after a consistency check
+  against all 40 labels (no agent involved); all 40 fit. No case, check, threshold or query set
+  changed.
 
 ## Known limits
 
