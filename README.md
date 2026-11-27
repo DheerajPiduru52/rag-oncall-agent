@@ -382,7 +382,37 @@ Freeze log:
   v6 run and before the second v4 trial. No case, check, threshold, query set, definition or cap
   changed. Re-validated: dev harness and the default tests.
 
+## Live mode (demo)
+
+`python -m oncall.live.demo_pr` shows the agent opening a real pull request. It works as follows:
+- **Branch and failure.** It creates a demo branch, `demo/live-<stamp>`, from `main`, with one
+  injected failure: an embedding-dimension mismatch in `config/pipeline.toml`. This is a type from
+  the tuning set, not a harness case.
+- **Agent run.** It runs the final agent on an incident sandbox built from that same change.
+- **Opening the pull request.** A pull request is opened only after the report passes validation,
+  its action is fix, and its patch run passes every check. The pull request goes into the demo
+  branch, never into `main`.
+- **Description.** The description states that it is a demo with an injected failure, opened by
+  the agent and awaiting human review. It contains the diagnosis, the evidence quotes with their
+  refs, the checks and monitor score before and after, and the patch.
+- **Privacy scan.** The description is scanned before it is posted, for case ids, monitor and
+  hidden query texts, harness and eval paths, local paths, keys and email addresses.
+- **Tokens.** Neither the model nor the MCP server ever receives a GitHub token. `gh` runs only
+  after the session has ended.
+- **No merging.** Nothing merges, approves or closes the pull request.
+
+The run is recorded in `results/demo/`. It is **not part of any reported metric**.
+
 ## CI agent gate
+
+**What it can and cannot catch:** the smoke gate catches breakage and large regressions, not
+small ones. With a floor of 3 of 4, and assuming each incident succeeds independently:
+
+| per-incident success | the gate passes | the gate fails |
+|---|---|---|
+| 0.85 (an unchanged agent) | 0.89 | 0.11 |
+| 0.70 (a regression) | 0.65 | 0.35 |
+| 0.50 (a large regression) | 0.31 | 0.69 |
 
 `.github/workflows/eval.yml` runs the agent on 4 smoke cases (`src/oncall/harness/smoke.py`) at
 concurrency 2. `python -m oncall.evaluation.smoke_gate` scores the run.
