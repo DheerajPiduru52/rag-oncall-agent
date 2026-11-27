@@ -1,7 +1,10 @@
-"""PROTECTED: the CI smoke set, 8 development cases spanning every development category.
+"""PROTECTED: the CI smoke set, 4 tuning cases the agent gate runs (eval.yml).
 
-The CI gate runs only these (Day 8). They are drawn from load_cases("dev"), so the
-held-out directory is never opened by CI.
+Chosen after the final runs (results/agent/final-20261127T005548Z): tuning cases with a correct
+outcome (fixed, or correctly escalated) in all 3 final trials, two that must be fixed and two
+that must be escalated, from four categories. Each was also correct in both v6 tuning trials,
+so 5 of 5 v6 runs each. They are drawn from load_cases("dev"), so the held-out directory is never
+opened by CI, and they are tuning cases, so CI never runs the agent on validation cases.
 """
 
 from __future__ import annotations
@@ -12,14 +15,10 @@ from oncall.config import REPO_ROOT
 from oncall.harness.cases import Case, load_cases
 
 SMOKE_CASE_IDS = (
-    "html-01-duckdb-redirect-stubs",
-    "html-03-trafilatura-next-data",
-    "dim-02-dim-bumped-768",
-    "ret-01-embed-url",
-    "ret-06-skip-tutorial-usage",  # not ret-05: it sits exactly at the visible margin
-    "outage-01-duckdb-503",
-    "outage-05-embedding-hub-offline",
-    "corrupt-01-duckdb-blank",
+    "dim-03-dim-typo-256",                 # fix: embedding_dimension_mismatch
+    "ret-02-embed-tail",                   # fix: retrieval_quality_drop
+    "outage-03-trafilatura-robots-503",    # escalate: upstream_outage
+    "corrupt-02-trafilatura-maintenance",  # escalate: corrupted_source
 )
 
 

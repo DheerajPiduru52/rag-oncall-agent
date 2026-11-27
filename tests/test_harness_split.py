@@ -71,10 +71,13 @@ def test_smoke_set_never_touches_the_heldout_directory(monkeypatch):
     assert log.touched_heldout() == []
 
 
-def test_smoke_set_spans_every_development_category():
-    assert len(SMOKE_CASE_IDS) == 8
-    cats = {c.category for c in smoke_cases()}
-    assert cats == set(CATEGORIES) - {HELD_OUT_CATEGORY}
+def test_smoke_set_is_four_tuning_cases_with_both_actions():
+    from oncall.harness.splits import load_split
+    smoke = smoke_cases()
+    assert len(smoke) == 4 and len({c.category for c in smoke}) == 4
+    assert {c.action for c in smoke} == {"fix", "escalate"}
+    assert set(SMOKE_CASE_IDS) <= set(load_split()["tuning"])  # never a validation case
+    assert {c.category for c in smoke} <= set(CATEGORIES) - {HELD_OUT_CATEGORY}
 
 
 @pytest.mark.heldout  # opens the held-out directory

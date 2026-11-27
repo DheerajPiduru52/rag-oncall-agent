@@ -1,0 +1,97 @@
+name: eval
+
+# The CI agent gate: the 4 smoke cases (src/oncall/harness/smoke.py, all tuning cases) with the
+# real model, at concurrency 2, scored by python -m oncall.evaluation.smoke_gate. Runs only when
+# agent code changes, plus manually. It fails on any wrong fix, any harness error, a provider
+# failure that survives the re-runs, or fewer correct outcomes than the floor (3 of 4).
+# Held-out and validation cases are never run here. Needs the LLM_* repository secrets.
+#
+# Secrets. This workflow runs the agent, and the agent executes code it writes (patches in the
+# sandbox) with the model key in the environment. So it may only ever run code already on main:
+# - Triggers: push to main and manual dispatch only. Manual dispatch needs write access to the
+#   repository.
+# - Never pull_request_target. It runs with the base repository's secrets on a pull request whose
+#   code anyone (a fork included) controls.
+# - Never pull_request. Pull requests from forks get no secrets, but a branch pull request inside
+#   the repository would run its unreviewed code with them.
+# - The job-level `if` repeats this, so adding a trigger by mistake still skips the job.
+# - The secrets are passed only to the one step that calls the model, not to the job.
+# tests/test_smoke_gate.py checks these rules.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/oncall/agent/**"
+      - "src/oncall/mcp_server/**"
+      - "src/oncall/llm.py"
+      - "src/oncall/evaluation/agent_eval.py"
+      - "src/oncall/evaluation/smoke_gate.py"
+      - "src/oncall/harness/smoke.py"
+      - ".github/workflows/eval.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eval-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    # main only, never a pull request or fork event (see the comment at the top)
+    if: >-
+      github.repository == 'DheerajPiduru52/rag-oncall-agent' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      HF_HUB_DISABLE_TELEMETRY: "1"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up uv and Python (cached dependencies)
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3 (no floating major tag)
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+          prune-cache: false
+
+      - name: Cache embedding models (same key as harness-validate)
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/huggingface
+          key: hf-harness-${{ runner.os }}-${{ hashFiles('config/pipeline.toml', 'harness/cases/**/*.toml') }}
+
+      - name: Install
+        run: uv sync --locked --no-dev
+
+      - name: Freeze manifest unchanged
+        run: uv run --no-sync python -m oncall.harness.freeze --check
+
+      - name: Run the agent on the smoke cases
+        env:  # the only step that sees the secrets
+          LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_MODEL: ${{ secrets.LLM_MODEL }}
+        run: |
+          set -o pipefail
+          ids=$(uv run --no-sync python -c "from oncall.harness.smoke import SMOKE_CASE_IDS as s; print(' '.join('--case ' + i for i in s))")
+          uv run --no-sync python -m oncall.evaluation.agent_eval --split tuning $ids --workers 2 \
+            --cache-dir "$RUNNER_TEMP/oncall-cache" --out results/smoke | tee "$RUNNER_TEMP/eval.log"
+
+      - name: Gate
+        run: |
+          dir=$(sed -n 's/^results: //p' "$RUNNER_TEMP/eval.log" | tail -1)
+          uv run --no-sync python -m oncall.evaluation.smoke_gate "$dir"
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: smoke-${{ github.run_id }}
+          path: results/smoke/
+          if-no-files-found: warn
+          retention-days: 30

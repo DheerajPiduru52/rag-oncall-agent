@@ -382,6 +382,48 @@ Freeze log:
   v6 run and before the second v4 trial. No case, check, threshold, query set, definition or cap
   changed. Re-validated: dev harness and the default tests.
 
+## CI agent gate
+
+`.github/workflows/eval.yml` runs the agent on 4 smoke cases (`src/oncall/harness/smoke.py`) at
+concurrency 2. `python -m oncall.evaluation.smoke_gate` scores the run.
+
+**The cases.** All four are tuning cases with a correct outcome in all 3 final trials, two to fix
+and two to escalate:
+- dim-03 and ret-02 must be fixed;
+- outage-03 and corrupt-02 must be escalated.
+
+Each was also correct in both v6 tuning trials. That makes 20 of 20 correct incidents across the
+5 v6 runs.
+
+**The gate fails on:**
+- any wrong fix;
+- any harness error;
+- a provider failure that is still there after the re-runs, reported as inconclusive;
+- fewer than **3 of 4** correct outcomes.
+
+**Why the floor is 3 of 4, not 4 of 4.** 0 failures in 20 incidents still allows a per-incident
+failure rate of up to about 15% (rule of three, 95%). Over all fix and escalate cases in the final
+runs, 83 of 99 tuning and validation incidents had a correct outcome (0.84). Assuming each
+incident succeeds independently:
+
+| per-incident success | chance the gate passes | chance the gate fails |
+|---|---|---|
+| 0.85 (if the agent is unchanged) | 0.89 | 0.11 |
+| 0.70 (a regression) | 0.65 | 0.35 |
+| 0.50 (a large regression) | 0.31 | 0.69 |
+
+- A 4 of 4 floor would pass only 0.52 of the time at a success rate of 0.85, so about half of all
+  runs would fail with nothing wrong.
+- A floor of 3 tolerates one miss. Any wrong fix fails the gate whatever the count.
+- This is a smoke gate: it catches breakage and large regressions, not small ones.
+
+**Triggers and secrets.** The gate runs only on a push to `main` that changes agent code, and on
+manual dispatch. It never runs on `pull_request` or `pull_request_target`, so a pull request,
+from a fork or a branch, never runs code with the model key. The job also checks the event and
+branch itself. Only the step that calls the model receives the `LLM_*` secrets. The MCP server
+and the sandboxed pipeline are given no `LLM_*` variables or other keys. The workflow comment
+explains this, and `tests/test_smoke_gate.py` checks it.
+
 ## Final results
 
 Final runs: `results/agent/final-20261127T005548Z`. Settings:
