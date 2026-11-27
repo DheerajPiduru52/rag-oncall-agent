@@ -110,6 +110,19 @@ opens a pull request (live mode comes later). The agent is a LangGraph loop
 answers them, and the loop ends when a report is accepted or a cap is hit. The evaluation protocol
 for the final runs is pre-registered in [`PROTOCOL.md`](PROTOCOL.md) (frozen).
 
+- **Final agent.** The project owner declared v6 (prompt and graph as committed in `28da30b`) final
+  on 2026-11-26. The final runs use the commit tagged `final-v6`. Its only change under `src/` is
+  the final-run runner, `python -m oncall.evaluation.final_eval --run [--resume DIR]`. The runner:
+  - refuses to start unless `HEAD` carries that tag, the tracked tree is clean, and the agent code
+    is unchanged from `28da30b`;
+  - runs trial 1 for all 40 cases, then trial 2, then trial 3, at concurrency 2;
+  - starts a trial only when the previous one is complete;
+  - re-runs only `infra_error` and `harness_error` incidents, and lists them;
+  - records the commit in every result file;
+  - writes summaries, per set, only after trial 3.
+
+  It is the only tool that runs the agent on the held-out cases.
+
 - **Tuning and validation split.** The 33 development cases are split 16 / 17 in
   `harness/splits/dev.toml`, stratified by failure type (and severity for retrieval drops) with a
   fixed seed. The split is frozen. Prompts are iterated on the tuning set only, and results are
