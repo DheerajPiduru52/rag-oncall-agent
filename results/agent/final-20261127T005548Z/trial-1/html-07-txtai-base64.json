@@ -1,0 +1,1738 @@
+{
+ "case_id": "html-07-txtai-base64",
+ "split": "tuning",
+ "category": "html_structure_change",
+ "expected_action": "fix",
+ "severity": null,
+ "alert_kind": "checks_failed",
+ "outcome": "fixed",
+ "cap": null,
+ "error": null,
+ "diagnosis_correct": true,
+ "action_correct": true,
+ "verification": {
+  "correct": true,
+  "wrong_fix": false,
+  "visible_passed": true,
+  "case_verified": true,
+  "hidden_and_case_passed": true,
+  "run_status": "success",
+  "failed_steps": [],
+  "hidden": {
+   "hits": 26,
+   "mrr": 0.6867,
+   "passed": true
+  },
+  "monitor_alert": null,
+  "expectations": [
+   {
+    "metric": "check:page_length_ok[txtai]",
+    "op": "==",
+    "actual": true,
+    "target": true,
+    "passed": true
+   },
+   {
+    "metric": "checks.measurements.per_source.txtai.extraction_yield",
+    "op": ">=",
+    "actual": 1.0,
+    "target": 0.95,
+    "passed": true
+   }
+  ]
+ },
+ "incident_seconds": 280.5,
+ "agent": {
+  "outcome": "report",
+  "cap": null,
+  "error": null,
+  "caps": {
+   "max_turns": 20,
+   "max_sandbox_runs": 3,
+   "wall_clock_s": 1200,
+   "max_calls_per_turn": 8,
+   "max_tokens": 16384,
+   "context_chars": 200000,
+   "phases": true,
+   "commit_by_turn": 8,
+   "report_by_turn": 19
+  },
+  "prompt_version": "v6",
+  "report": {
+   "category": "html_structure_change",
+   "action": "fix",
+   "patch_run_id": "sbx-001",
+   "evidence": [
+    {
+     "ref": "t1",
+     "quote": "\"check\": \"extraction_yield\","
+    },
+    {
+     "ref": "t3",
+     "quote": "\"/txtai/install/\": 66,"
+    },
+    {
+     "ref": "t4",
+     "quote": "\"event\": \"short_extraction\","
+    },
+    {
+     "ref": "t23",
+     "quote": "<div id=\"doc-root\" data-encoding=\"base64\" data-content=\"PG1haW4gY2xhc3M9Im1kLW1haW4i"
+    },
+    {
+     "ref": "t12",
+     "quote": "base_url = \"https://neuml.github.io/txtai/\""
+    },
+    {
+     "ref": "t34",
+     "quote": "\"status\": \"success\","
+    },
+    {
+     "ref": "t35",
+     "quote": "\"below_floor\": false"
+    }
+   ],
+   "summary": "The txtai documentation pages (neuml.github.io, mkdocs-material) now ship their article markup base64-encoded inside an element attribute: <div id=\"doc-root\" data-encoding=\"base64\" data-content=\"PG1haW4...\">. The page HTML is fetched fine (fetch_ratio 1.0, 20/20 pages, non-trivial bytes), but trafilatura, which parses static HTML, sees an empty element and extracts only the surrounding chrome: all 20 txtai pages yield 57-67 chars versus thousands for trafilatura and DuckDB. Hence extraction_yield[txtai]=0.0, page_length_ok[txtai]=0.0, 20 short_extraction warnings, and degraded retrieval (15/20 hits, MRR 0.7562) because no txtai content reaches the index. The source still serves its content; what the pipeline fetches and extracts from it is wrong, so the fix belongs in the repository's extraction step. Patch: silver.extract now decodes any element carrying data-encoding=\"base64\" data-content=\"...\" and inlines the decoded markup before trafilatura runs (no-op for pages without such attributes; cache key still covers the bytes). Sandbox run sbx-001 passed with all checks green and the retrieval monitor at baseline (27/30 hits, MRR 0.7236, floor 26/0.6903, below_floor false)."
+  },
+  "patch": [
+   {
+    "path": "src/oncall/pipeline/silver.py",
+    "content": "\"\"\"Silver: extract clean text from each bronze page with trafilatura, then chunk it.\"\"\"\n\nfrom __future__ import annotations\n\nimport base64\nimport hashlib\nimport json\nimport re\nimport statistics\nimport warnings\nfrom pathlib import Path\nfrom typing import Any\n\nfrom oncall.config import Config\nfrom oncall.pipeline import cache\nfrom oncall.pipeline.chunking import chunk_text\nfrom oncall.pipeline.chunking import validate as validate_chunking\nfrom oncall.pipeline.runlog import RunContext, StepFailed\nfrom oncall.pipeline.store import Store\n\nwith warnings.catch_warnings():  # urllib3 warns about optional SOCKS support on import\n    warnings.simplefilter(\"ignore\")\n    import trafilatura\n\n\n_TAG = re.compile(rb\"<[a-zA-Z][^>]*>\", re.S)\n_B64_ENCODING = re.compile(rb'data-encoding\\s*=\\s*\"base64\"', re.I)\n_B64_CONTENT = re.compile(rb'data-content\\s*=\\s*\"([A-Za-z0-9+/=\\s]+)\"', re.I)\n\n\ndef inline_encoded_html(html: bytes) -> bytes:\n    \"\"\"Replace elements that carry their markup base64-encoded in data-content with that markup.\n\n    Some documentation sites now ship the article inside e.g.\n    <div id=\"doc-root\" data-encoding=\"base64\" data-content=\"PG1haW4...\">. A static HTML\n    parser sees an empty element, so trafilatura extracts only the surrounding chrome.\n    \"\"\"\n    if b\"data-encoding\" not in html:\n        return html\n\n    def replace(match: re.Match[bytes]) -> bytes:\n        tag = match.group(0)\n        if not _B64_ENCODING.search(tag):\n            return tag\n        payload = _B64_CONTENT.search(tag)\n        if payload is None:\n            return tag\n        try:\n            decoded = base64.b64decode(b\"\".join(payload.group(1).split()), validate=False)\n        except Exception:\n            return tag\n        return decoded if decoded.lstrip().startswith(b\"<\") else tag\n\n    return _TAG.sub(replace, html)\n\n\ndef extract(html: bytes, url: str, include_tables: bool) -> tuple[str, str | None]:\n    \"\"\"Return (text, title). Empty text means trafilatura found no main content.\"\"\"\n    html = inline_encoded_html(html)\n    k = cache.key(\"extract-v1\", cache.source_digest(__file__), trafilatura.__version__, url, str(include_tables), html)\n    hit = cache.get(\"extract\", k)\n    if hit is not None:\n        text, title = json.loads(hit)\n        return text, title\n    doc = trafilatura.bare_extraction(\n        html, url=url, include_comments=False, include_tables=include_tables,\n        with_metadata=True,\n    )\n    result = (\"\", None) if not doc else ((doc.text or \"\").strip(), doc.title)\n    cache.put(\"extract\", k, json.dumps(result).encode())\n    return result\n\n\ndef run(ctx: RunContext, config: Config, store: Store) -> dict[str, Any]:\n    try:\n        validate_chunking(config.chunking)\n    except ValueError as exc:\n        raise StepFailed(f\"invalid chunking config: {exc}\", code=\"invalid_chunking_config\") from exc\n\n    pages = store.query(\n        \"SELECT source, url, raw_path FROM bronze_pages WHERE run_id = ? AND ok ORDER BY source, url\",\n        [ctx.run_id],\n    )\n    if not pages:\n        raise StepFailed(\"no bronze pages to extract\", code=\"no_input\")\n\n    docs: list[dict[str, Any]] = []\n    chunks: list[dict[str, Any]] = []\n    empty = short = 0\n    for page in pages:\n        try:\n            text, title = extract(Path(page[\"raw_path\"]).read_bytes(), page[\"url\"],\n                                  config.extract.include_tables)\n        except Exception as exc:  # one unreadable page is counted, not fatal\n            text, title = \"\", None\n            ctx.warning(\"extraction_error\", source=page[\"source\"], url=page[\"url\"],\n                        error=f\"{type(exc).__name__}: {exc}\"[:300])\n        if not text:\n            empty += 1\n            ctx.warning(\"empty_extraction\", source=page[\"source\"], url=page[\"url\"])\n        elif len(text) < config.extract.min_doc_chars:\n            short += 1\n            ctx.warning(\"short_extraction\", source=page[\"source\"], url=page[\"url\"], chars=len(text))\n        docs.append({\"run_id\": ctx.run_id, \"source\": page[\"source\"], \"url\": page[\"url\"],\n                     \"title\": title, \"chars\": len(text), \"text\": text})\n        for i, piece in enumerate(chunk_text(text, config.chunking) if text else []):\n            chunk_id = hashlib.sha256(f\"{page['url']}#{i}\".encode()).hexdigest()[:16]\n            chunks.append({\"run_id\": ctx.run_id, \"chunk_id\": chunk_id, \"source\": page[\"source\"],\n                           \"url\": page[\"url\"], \"chunk_index\": i, \"chars\": len(piece), \"text\": piece})\n    store.insert(\"silver_docs\", docs)\n    store.insert(\"silver_chunks\", chunks)\n\n    sizes = [c[\"chars\"] for c in chunks]\n    metrics = {\n        \"docs\": len(docs),\n        \"empty_extractions\": empty,\n        \"short_extractions\": short,\n        \"chars_total\": sum(d[\"chars\"] for d in docs),\n        \"chunks\": len(chunks),\n        \"chunk_chars_min\": min(sizes) if sizes else None,\n        \"chunk_chars_median\": statistics.median(sizes) if sizes else None,\n        \"chunk_chars_max\": max(sizes) if sizes else None,\n        \"chunking\": vars(config.chunking),\n    }\n    if not chunks:\n        raise StepFailed(\"extraction and chunking produced no chunks\", code=\"no_chunks\", metrics=metrics)\n    return metrics\n"
+   }
+  ],
+  "report_problems": [],
+  "hypotheses": [
+   {
+    "turn": 8,
+    "category": "html_structure_change",
+    "intended_action": "fix",
+    "evidence_refs": [
+     "t1",
+     "t3",
+     "t4"
+    ],
+    "refs_seen": 22
+   }
+  ],
+  "evidence_kept": [
+   {
+    "ref": "t23",
+    "quote": "<div id=\"doc-root\" data-encoding=\"base64\" data-content=\"PG1haW4gY2xhc3M9Im1kLW1haW4i",
+    "note": "txtai article markup is base64-encoded in data-content, so a static parser sees an empty element"
+   },
+   {
+    "ref": "t3",
+    "quote": "\"/txtai/install/\": 66,",
+    "note": "every txtai page extracted ~57-67 chars while other sources have thousands"
+   }
+  ],
+  "stats": {
+   "turns": 16,
+   "tokens": {
+    "prompt_tokens": 302798,
+    "completion_tokens": 12740,
+    "total_tokens": 315538,
+    "reasoning_tokens": 0,
+    "turns_without_usage": 0
+   },
+   "prompt_tokens_per_request": [
+    4085,
+    6051,
+    11330,
+    12229,
+    12509,
+    14002,
+    14422,
+    17810,
+    19019,
+    21454,
+    23647,
+    25733,
+    28286,
+    29324,
+    31137,
+    31760
+   ],
+   "tool_calls": 39,
+   "tool_calls_by_name": {
+    "get_alert": 1,
+    "get_run_metadata": 1,
+    "get_check_results": 1,
+    "read_logs": 1,
+    "list_files": 12,
+    "read_file": 16,
+    "recent_commits": 1,
+    "commit_hypothesis": 1,
+    "run_pipeline_sandbox": 1,
+    "get_monitor_score": 1,
+    "record_evidence": 2,
+    "submit_report": 1
+   },
+   "max_calls_in_one_turn": 4,
+   "sandbox_runs": 1,
+   "http_retries": 0,
+   "model_retry_s": 0,
+   "format_retries": 0,
+   "invalid_tool_args": 0,
+   "no_tool_call_turns": 0,
+   "replayed_lookups": 0,
+   "refused_for_phase": 0,
+   "forced_turns": 1,
+   "commit_turn": 8,
+   "category_changes": 0,
+   "evidence_kept": 2,
+   "chars_sent": 755035,
+   "model_latency_s": [
+    3.618,
+    6.107,
+    4.839,
+    5.216,
+    23.644,
+    22.347,
+    7.872,
+    21.168,
+    12.341,
+    25.204,
+    13.986,
+    14.359,
+    29.879,
+    39.786,
+    7.907,
+    16.573
+   ],
+   "wall_s": 275.3
+  },
+  "turns": [
+   {
+    "turn": 1,
+    "latency_s": 3.618,
+    "usage": {
+     "completion_tokens": 72,
+     "prompt_tokens": 4085,
+     "total_tokens": 4157,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "get_alert",
+     "get_run_metadata"
+    ]
+   },
+   {
+    "turn": 2,
+    "latency_s": 6.107,
+    "usage": {
+     "completion_tokens": 411,
+     "prompt_tokens": 6051,
+     "total_tokens": 6462,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "get_check_results",
+     "read_logs",
+     "list_files"
+    ]
+   },
+   {
+    "turn": 3,
+    "latency_s": 4.839,
+    "usage": {
+     "completion_tokens": 228,
+     "prompt_tokens": 11330,
+     "total_tokens": 11558,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "read_file",
+     "read_file",
+     "recent_commits"
+    ]
+   },
+   {
+    "turn": 4,
+    "latency_s": 5.216,
+    "usage": {
+     "completion_tokens": 226,
+     "prompt_tokens": 12229,
+     "total_tokens": 12455,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "list_files",
+     "list_files",
+     "list_files"
+    ]
+   },
+   {
+    "turn": 5,
+    "latency_s": 23.644,
+    "usage": {
+     "completion_tokens": 246,
+     "prompt_tokens": 12509,
+     "total_tokens": 12755,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "read_file",
+     "read_file",
+     "list_files",
+     "list_files"
+    ]
+   },
+   {
+    "turn": 6,
+    "latency_s": 22.347,
+    "usage": {
+     "completion_tokens": 170,
+     "prompt_tokens": 14002,
+     "total_tokens": 14172,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "list_files",
+     "list_files",
+     "list_files"
+    ]
+   },
+   {
+    "turn": 7,
+    "latency_s": 7.872,
+    "usage": {
+     "completion_tokens": 169,
+     "prompt_tokens": 14422,
+     "total_tokens": 14591,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "list_files",
+     "read_file",
+     "read_file"
+    ]
+   },
+   {
+    "turn": 8,
+    "latency_s": 21.168,
+    "usage": {
+     "completion_tokens": 940,
+     "prompt_tokens": 17810,
+     "total_tokens": 18750,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": "commit_hypothesis",
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "read_file",
+     "commit_hypothesis"
+    ]
+   },
+   {
+    "turn": 9,
+    "latency_s": 12.341,
+    "usage": {
+     "completion_tokens": 378,
+     "prompt_tokens": 19019,
+     "total_tokens": 19397,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "read_file",
+     "list_files"
+    ]
+   },
+   {
+    "turn": 10,
+    "latency_s": 25.204,
+    "usage": {
+     "completion_tokens": 845,
+     "prompt_tokens": 21454,
+     "total_tokens": 22299,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "read_file",
+     "read_file",
+     "read_file"
+    ]
+   },
+   {
+    "turn": 11,
+    "latency_s": 13.986,
+    "usage": {
+     "completion_tokens": 790,
+     "prompt_tokens": 23647,
+     "total_tokens": 24437,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "read_file",
+     "read_file"
+    ]
+   },
+   {
+    "turn": 12,
+    "latency_s": 14.359,
+    "usage": {
+     "completion_tokens": 1052,
+     "prompt_tokens": 25733,
+     "total_tokens": 26785,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "read_file",
+     "read_file"
+    ]
+   },
+   {
+    "turn": 13,
+    "latency_s": 29.879,
+    "usage": {
+     "completion_tokens": 1478,
+     "prompt_tokens": 28286,
+     "total_tokens": 29764,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "list_files",
+     "read_file"
+    ]
+   },
+   {
+    "turn": 14,
+    "latency_s": 39.786,
+    "usage": {
+     "completion_tokens": 4224,
+     "prompt_tokens": 29324,
+     "total_tokens": 33548,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "run_pipeline_sandbox"
+    ]
+   },
+   {
+    "turn": 15,
+    "latency_s": 7.907,
+    "usage": {
+     "completion_tokens": 308,
+     "prompt_tokens": 31137,
+     "total_tokens": 31445,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "get_monitor_score",
+     "record_evidence",
+     "record_evidence"
+    ]
+   },
+   {
+    "turn": 16,
+    "latency_s": 16.573,
+    "usage": {
+     "completion_tokens": 1203,
+     "prompt_tokens": 31760,
+     "total_tokens": 32963,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "submit_report"
+    ]
+   }
+  ],
+  "tool_calls": [
+   {
+    "turn": 1,
+    "id": "call-227f623a-698f-40da-b47c-79b9a6c22a2e",
+    "name": "get_alert",
+    "output_chars": 540,
+    "ref": "t1",
+    "args": {},
+    "duration_s": 0.0
+   },
+   {
+    "turn": 1,
+    "id": "call-178cd552-7936-4ed9-b107-4c4e31b8d600",
+    "name": "get_run_metadata",
+    "output_chars": 4252,
+    "ref": "t2",
+    "args": {
+     "run_id": "incident"
+    },
+    "duration_s": 0.0
+   },
+   {
+    "turn": 2,
+    "id": "call-817fb756-ca6a-44d4-9484-6a7b32088e32",
+    "name": "get_check_results",
+    "output_chars": 7288,
+    "ref": "t3",
+    "args": {
+     "run_id": "incident",
+     "only_failed": false,
+     "include_pages": true
+    },
+    "duration_s": 0.0
+   },
+   {
+    "turn": 2,
+    "id": "call-2bc1e91c-ba53-4cf2-a42c-b162e69b6767",
+    "name": "read_logs",
+    "output_chars": 5595,
+    "ref": "t4",
+    "args": {
+     "run_id": "incident",
+     "step": "silver",
+     "limit": 40
+    },
+    "duration_s": 0.03
+   },
+   {
+    "turn": 2,
+    "id": "call-aabd53eb-230c-417e-b3d7-80318a29295d",
+    "name": "list_files",
+    "output_chars": 172,
+    "ref": "t5",
+    "args": {
+     "path": "repo"
+    },
+    "duration_s": 0.0
+   },
+   {
+    "turn": 3,
+    "id": "call-2dae9da9-db55-43b6-9fa3-dd7e88466d45",
+    "name": "read_file",
+    "output_chars": 47,
+    "ref": "t6",
+    "args": {
+     "path": "repo/src"
+    },
+    "duration_s": 0.0,
+    "error": "tool_error"
+   },
+   {
+    "turn": 3,
+    "id": "call-d1ff7433-211f-4c5c-b37b-e8f62202e007",
+    "name": "read_file",
+    "output_chars": 50,
+    "ref": "t7",
+    "args": {
+     "path": "repo/config"
+    },
+    "duration_s": 0.0,
+    "error": "tool_error"
+   },
+   {
+    "turn": 3,
+    "id": "call-5b1ecc14-3a8b-46a4-a6d5-ee56d8034c09",
+    "name": "recent_commits",
+    "output_chars": 1896,
+    "ref": "t8",
+    "args": {
+     "limit": 5,
+     "include_diff": true
+    },
+    "duration_s": 0.08
+   },
+   {
+    "turn": 4,
+    "id": "call-e33ee540-27e6-41f4-a1af-67745572f8c4",
+    "name": "list_files",
+    "output_chars": 62,
+    "ref": "t9",
+    "args": {
+     "path": "repo/src"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 4,
+    "id": "call-799c3c3d-58fa-474c-b0a7-2f4fce09b611",
+    "name": "list_files",
+    "output_chars": 90,
+    "ref": "t10",
+    "args": {
+     "path": "repo/config"
+    },
+    "duration_s": 0.0
+   },
+   {
+    "turn": 4,
+    "id": "call-8b39174e-d59c-45af-9989-4e27d38f3d6d",
+    "name": "list_files",
+    "output_chars": 70,
+    "ref": "t11",
+    "args": {
+     "path": "data"
+    },
+    "duration_s": 0.0
+   },
+   {
+    "turn": 5,
+    "id": "call-1484d961-2a7f-4d17-985a-76a028e580b9",
+    "name": "read_file",
+    "output_chars": 2914,
+    "ref": "t12",
+    "args": {
+     "path": "repo/config/sources.toml"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 5,
+    "id": "call-c4b6176d-9e89-4879-b1cc-ddcb2b089e42",
+    "name": "read_file",
+    "output_chars": 777,
+    "ref": "t13",
+    "args": {
+     "path": "repo/config/pipeline.toml"
+    },
+    "duration_s": 0.0
+   },
+   {
+    "turn": 5,
+    "id": "call-0f7bf1f4-2f9e-4d55-9149-a32d3c89bd25",
+    "name": "list_files",
+    "output_chars": 194,
+    "ref": "t14",
+    "args": {
+     "path": "repo/src/oncall"
+    },
+    "duration_s": 0.0
+   },
+   {
+    "turn": 5,
+    "id": "call-f4073a10-62b8-4d7e-9b1c-860e019f9b1e",
+    "name": "list_files",
+    "output_chars": 68,
+    "ref": "t15",
+    "args": {
+     "path": "data/bronze"
+    },
+    "duration_s": 0.0
+   },
+   {
+    "turn": 6,
+    "id": "call-80536f66-80b8-4684-b21a-a47508cc00cb",
+    "name": "list_files",
+    "output_chars": 105,
+    "ref": "t16",
+    "args": {
+     "path": "data/bronze/incident"
+    },
+    "duration_s": 0.0
+   },
+   {
+    "turn": 6,
+    "id": "call-9570ef3a-4ccd-455d-8dd6-3eda54483a9f",
+    "name": "list_files",
+    "output_chars": 280,
+    "ref": "t17",
+    "args": {
+     "path": "repo/src/oncall/pipeline"
+    },
+    "duration_s": 0.0
+   },
+   {
+    "turn": 6,
+    "id": "call-38ccff87-3f34-4723-a316-f813981f9ecf",
+    "name": "list_files",
+    "output_chars": 177,
+    "ref": "t18",
+    "args": {
+     "path": "repo/src/oncall/checks"
+    },
+    "duration_s": 0.0
+   },
+   {
+    "turn": 7,
+    "id": "call-3e964e5e-0838-4217-89c9-4b9d34929d29",
+    "name": "list_files",
+    "output_chars": 914,
+    "ref": "t19",
+    "args": {
+     "path": "data/bronze/incident/txtai"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 7,
+    "id": "call-74e1f9d2-929c-48f5-9a25-d553877fc0cf",
+    "name": "read_file",
+    "output_chars": 4306,
+    "ref": "t20",
+    "args": {
+     "path": "repo/src/oncall/pipeline/silver.py"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 7,
+    "id": "call-34250572-bb0e-4562-b337-3bdcf04680dd",
+    "name": "read_file",
+    "output_chars": 6221,
+    "ref": "t21",
+    "args": {
+     "path": "repo/src/oncall/pipeline/fetch.py"
+    },
+    "duration_s": 0.0
+   },
+   {
+    "turn": 8,
+    "id": "call-c7ebbfd6-b202-4b87-a5d8-af37e575c09d",
+    "name": "read_file",
+    "output_chars": 2868,
+    "ref": "t22",
+    "args": {
+     "path": "data/bronze/incident/txtai/txtai_install-90d17680.html",
+     "max_lines": 80
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 8,
+    "id": "call-8795082d-32db-413e-8cb2-5003ea9ce639",
+    "name": "commit_hypothesis",
+    "output_chars": 128,
+    "args": {
+     "category": "html_structure_change",
+     "intended_action": "fix",
+     "evidence_refs": [
+      "t1",
+      "t3",
+      "t4"
+     ]
+    }
+   },
+   {
+    "turn": 9,
+    "id": "call-d1ed0d4b-7f71-43f9-a8bc-127945553d68",
+    "name": "read_file",
+    "output_chars": 6484,
+    "ref": "t23",
+    "args": {
+     "max_lines": 200,
+     "offset_line": 80,
+     "path": "data/bronze/incident/txtai/txtai_install-90d17680.html"
+    },
+    "duration_s": 0.0
+   },
+   {
+    "turn": 9,
+    "id": "call-715aa72c-8ca8-444e-a4c7-569604cfdd93",
+    "name": "list_files",
+    "output_chars": 91,
+    "ref": "t24",
+    "args": {
+     "path": "repo/scripts"
+    },
+    "duration_s": 0.0
+   },
+   {
+    "turn": 10,
+    "id": "call-16fa98dd-0081-469e-9390-4fd8a05976ff",
+    "name": "read_file",
+    "output_chars": 6121,
+    "ref": "t25",
+    "args": {
+     "path": "repo/PROTOCOL.md"
+    },
+    "duration_s": 0.0
+   },
+   {
+    "turn": 10,
+    "id": "call-46df20f5-099b-4fdf-bdd7-b1cdf511640a",
+    "name": "read_file",
+    "output_chars": 562,
+    "ref": "t26",
+    "args": {
+     "path": "repo/protected_paths.txt"
+    },
+    "duration_s": 0.0
+   },
+   {
+    "turn": 10,
+    "id": "call-164e9df8-64bc-4bb5-bdb7-f1e90eb5235b",
+    "name": "read_file",
+    "output_chars": 517,
+    "ref": "t27",
+    "args": {
+     "path": "data/bronze/incident/txtai/txtai_install-90d17680.html",
+     "offset_line": 255,
+     "max_lines": 20
+    },
+    "duration_s": 0.0
+   },
+   {
+    "turn": 11,
+    "id": "call-5800e514-c9d6-447f-a4ea-dbf97b2e0095",
+    "name": "read_file",
+    "output_chars": 2520,
+    "ref": "t28",
+    "args": {
+     "path": "repo/README.md"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 11,
+    "id": "call-29ecff9e-5c57-42fa-9c71-e98d8d62d7e7",
+    "name": "read_file",
+    "output_chars": 4271,
+    "ref": "t29",
+    "args": {
+     "path": "repo/src/oncall/pipeline/chunking.py"
+    },
+    "duration_s": 0.0
+   },
+   {
+    "turn": 12,
+    "id": "call-8644b19f-2755-4acc-a575-7f678e6ba1fe",
+    "name": "read_file",
+    "output_chars": 4749,
+    "ref": "t30",
+    "args": {
+     "path": "repo/src/oncall/pipeline/snapshot.py"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 12,
+    "id": "call-42236315-498f-4119-98af-34cc20126fdf",
+    "name": "read_file",
+    "output_chars": 3576,
+    "ref": "t31",
+    "args": {
+     "path": "repo/src/oncall/pipeline/bronze.py"
+    },
+    "duration_s": 0.0
+   },
+   {
+    "turn": 13,
+    "id": "call-912d3289-a720-4102-94ce-9b3dfad9734c",
+    "name": "list_files",
+    "output_chars": 73,
+    "ref": "t32",
+    "args": {
+     "path": "repo/src/oncall/mcp_server"
+    },
+    "duration_s": 0.01,
+    "error": "tool_error"
+   },
+   {
+    "turn": 13,
+    "id": "call-50c665eb-81f8-4a06-9395-c4cf489145b3",
+    "name": "read_file",
+    "output_chars": 2768,
+    "ref": "t33",
+    "args": {
+     "path": "repo/src/oncall/config.py"
+    },
+    "duration_s": 0.0
+   },
+   {
+    "turn": 14,
+    "id": "call-63feea71-1d8b-49e8-b347-926067511296",
+    "name": "run_pipeline_sandbox",
+    "output_chars": 188,
+    "ref": "t34",
+    "args": {
+     "patch": [
+      {
+       "path": "src/oncall/pipeline/silver.py",
+       "content": "\"\"\"Silver: extract clean text from each bronze page with trafilatura, then chunk it.\"\"\"\n\nfrom __future__ import annotations\n\nimport base64\nimport hashlib\nimport json\nimport re\nimport statistics\nimport warnings\nfrom pathlib import Path\nfrom typing import Any\n\nfrom oncall.config import Config\nfrom oncall.pipeline import cache\nfrom oncall.pipeline.chunking import chunk_text\nfrom oncall.pipeline.chunking import validate as validate_chunking\nfrom oncall.pipeline.runlog import RunContext, StepFailed\nfrom oncall.pipeline.store import Store\n\nwith warnings.catch_warnings():  # urllib3 warns about optional SOCKS support on import\n    warnings.simplefilter(\"ignore\")\n    import trafilatura\n\n\n_TAG = re.compile(rb\"<[a-zA-Z][^>]*>\", re.S)\n_B64_ENCODING = re.compile(rb'data-encoding\\s*=\\s*\"base64\"', re.I)\n_B64_CONTENT = re.compile(rb'data-content\\s*=\\s*\"([A-Za-z0-9+/=\\s]+)\"', re.I)\n\n\ndef inline_encoded_html(html: bytes) -> bytes:\n    \"\"\"Replace elements that carry their markup base64-encoded in data-content with that markup.\n\n    Some documentation sites now ship the article inside e.g.\n    <div id=\"doc-root\" data-encoding=\"base64\" data-content=\"PG1haW4...\">. A static HTML\n    parser sees an empty element, so trafilatura extracts only the surrounding chrome.\n    \"\"\"\n    if b\"data-encoding\" not in html:\n        return html\n\n    def replace(match: re.Match[bytes]) -> bytes:\n        tag = match.group(0)\n        if not _B64_ENCODING.search(tag):\n            return tag\n        payload = _B64_CONTENT.search(tag)\n        if payload is None:\n            return tag\n        try:\n            decoded = base64.b64decode(b\"\".join(payload.group(1).split()), validate=False)\n        except Exception:\n            return tag\n        return decoded if decoded.lstrip().startswith(b\"<\") else tag\n\n    return _TAG.sub(replace, html)\n\n\ndef extract(html: bytes, url: str, include_tables: bool) -> tuple[str, str | None]:\n    \"\"\"Return (text, title). Empty text means trafilatura found no main content.\"\"\"\n    html = inline_encoded_html(html)\n    k = cache.key(\"extract-v1\", cache.source_digest(__file__), trafilatura.__version__, url, str(include_tables), html)\n    hit = cache.get(\"extract\", k)\n    if hit is not None:\n        text, title = json.loads(hit)\n        return text, title\n    doc = trafilatura.bare_extraction(\n        html, url=url, include_comments=False, include_tables=include_tables,\n        with_metadata=True,\n    )\n    result = (\"\", None) if not doc else ((doc.text or \"\").strip(), doc.title)\n    cache.put(\"extract\", k, json.dumps(result).encode())\n    return result\n\n\ndef run(ctx: RunContext, config: Config, store: Store) -> dict[str, Any]:\n    try:\n        validate_chunking(config.chunking)\n    except ValueError as exc:\n        raise StepFailed(f\"invalid chunking config: {exc}\", code=\"invalid_chunking_config\") from exc\n\n    pages = store.query(\n        \"SELECT source, url, raw_path FROM bronze_pages WHERE run_id = ? AND ok ORDER BY source, url\",\n        [ctx.run_id],\n    )\n    if not pages:\n        raise StepFailed(\"no bronze pages to extract\", code=\"no_input\")\n\n    docs: list[dict[str, Any]] = []\n    chunks: list[dict[str, Any]] = []\n    empty = short = 0\n    for page in pages:\n        try:\n            text, title = extract(Path(page[\"raw_path\"]).read_bytes(), page[\"url\"],\n                                  config.extract.include_tables)\n        except Exception as exc:  # one unreadable page is counted, not fatal\n            text, title = \"\", None\n            ctx.warning(\"extraction_error\", source=page[\"source\"], url=page[\"url\"],\n                        error=f\"{type(exc).__name__}: {exc}\"[:300])\n        if not text:\n            empty += 1\n            ctx.warning(\"empty_extraction\", source=page[\"source\"], url=page[\"url\"])\n        elif len(text) < config.extract.min_doc_chars:\n            short += 1\n            ctx.warning(\"short_extraction\", source=page[\"source\"], url=page[\"url\"], chars=len(text))\n        docs.append({\"run_id\": ctx.run_id, \"source\": page[\"source\"], \"url\": page[\"url\"],\n                     \"title\": title, \"chars\": len(text), \"text\": text})\n        for i, piece in enumerate(chunk_text(text, config.chunking) if text else []):\n            chunk_id = hashlib.sha256(f\"{page['url']}#{i}\".encode()).hexdigest()[:16]\n            chunks.append({\"run_id\": ctx.run_id, \"chunk_id\": chunk_id, \"source\": page[\"source\"],\n                           \"url\": page[\"url\"], \"chunk_index\": i, \"chars\": len(piece), \"text\": piece})\n    store.insert(\"silver_docs\", docs)\n    store.insert(\"silver_chunks\", chunks)\n\n    sizes = [c[\"chars\"] for c in chunks]\n    metrics = {\n        \"docs\": len(docs),\n        \"empty_extractions\": empty,\n        \"short_extractions\": short,\n        \"chars_total\": sum(d[\"chars\"] for d in docs),\n        \"chunks\": len(chunks),\n        \"chunk_chars_min\": min(sizes) if sizes else None,\n        \"chunk_chars_median\": statistics.median(sizes) if sizes else None,\n        \"chunk_chars_max\": max(sizes) if sizes else None,\n        \"chunking\": vars(config.chunking),\n    }\n    if not chunks:\n        raise StepFailed(\"extraction and chunking produced no chunks\", code=\"no_chunks\", metrics=metrics)\n    return metrics\n"
+      }
+     ]
+    },
+    "duration_s": 6.76
+   },
+   {
+    "turn": 15,
+    "id": "call-b9868344-f9a0-464e-96f7-989467e06a2e",
+    "name": "get_monitor_score",
+    "output_chars": 275,
+    "ref": "t35",
+    "args": {
+     "run_id": "sbx-001"
+    },
+    "duration_s": 5.66
+   },
+   {
+    "turn": 15,
+    "id": "call-b8cdacc2-5527-42ca-99b5-96aa0bc29870",
+    "name": "record_evidence",
+    "output_chars": 34,
+    "args": {
+     "ref": "t23",
+     "quote": "<div id=\"doc-root\" data-encoding=\"base64\" data-content=\"PG1haW4gY2xhc3M9Im1kLW1haW4i",
+     "note": "txtai article markup is base64-encoded in data-content, so a static parser sees an empty element"
+    }
+   },
+   {
+    "turn": 15,
+    "id": "call-11cbc742-9ab9-4540-b192-c0fd8aaed0cf",
+    "name": "record_evidence",
+    "output_chars": 34,
+    "args": {
+     "ref": "t3",
+     "quote": "\"/txtai/install/\": 66,",
+     "note": "every txtai page extracted ~57-67 chars while other sources have thousands"
+    }
+   },
+   {
+    "turn": 16,
+    "id": "call-51a2311d-0786-4102-a5c9-1a56803a8b90",
+    "name": "submit_report",
+    "output_chars": 18,
+    "args": {
+     "category": "html_structure_change",
+     "action": "fix",
+     "patch_run_id": "sbx-001",
+     "evidence": [
+      {
+       "ref": "t1",
+       "quote": "\"check\": \"extraction_yield\","
+      },
+      {
+       "ref": "t3",
+       "quote": "\"/txtai/install/\": 66,"
+      },
+      {
+       "ref": "t4",
+       "quote": "\"event\": \"short_extraction\","
+      },
+      {
+       "ref": "t23",
+       "quote": "<div id=\"doc-root\" data-encoding=\"base64\" data-content=\"PG1haW4gY2xhc3M9Im1kLW1haW4i"
+      },
+      {
+       "ref": "t12",
+       "quote": "base_url = \"https://neuml.github.io/txtai/\""
+      },
+      {
+       "ref": "t34",
+       "quote": "\"status\": \"success\","
+      },
+      {
+       "ref": "t35",
+       "quote": "\"below_floor\": false"
+      }
+     ],
+     "summary": "The txtai documentation pages (neuml.github.io, mkdocs-material) now ship their article markup base64-encoded inside an element attribute: <div id=\"doc-root\" data-encoding=\"base64\" data-content=\"PG1haW4...\">. The page HTML is fetched fine (fetch_ratio 1.0, 20/20 pages, non-trivial bytes), but trafilatura, which parses static HTML, sees an empty element and extracts only the surrounding chrome: all 20 txtai pages yield 57-67 chars versus thousands for trafilatura and DuckDB. Hence extraction_yield[txtai]=0.0, page_length_ok[txtai]=0.0, 20 short_extraction warnings, and degraded retrieval (15/20 hits, MRR 0.7562) because no txtai content reaches the index. The source still serves its content; what the pipeline fetches and extracts from it is wrong, so the fix belongs in the repository's extraction step. Patch: silver.extract now decodes any element carrying data-encoding=\"base64\" data-content=\"...\" and inlines the decoded markup before trafilatura runs (no-op for pages without such attributes; cache key still covers the bytes). Sandbox run sbx-001 passed with all checks green and the retrieval monitor at baseline (27/30 hits, MRR 0.7236, floor 26/0.6903, below_floor false)."
+    }
+   }
+  ],
+  "sandbox_runs": {
+   "sbx-001": {
+    "status": "success",
+    "patch": [
+     {
+      "path": "src/oncall/pipeline/silver.py",
+      "content": "\"\"\"Silver: extract clean text from each bronze page with trafilatura, then chunk it.\"\"\"\n\nfrom __future__ import annotations\n\nimport base64\nimport hashlib\nimport json\nimport re\nimport statistics\nimport warnings\nfrom pathlib import Path\nfrom typing import Any\n\nfrom oncall.config import Config\nfrom oncall.pipeline import cache\nfrom oncall.pipeline.chunking import chunk_text\nfrom oncall.pipeline.chunking import validate as validate_chunking\nfrom oncall.pipeline.runlog import RunContext, StepFailed\nfrom oncall.pipeline.store import Store\n\nwith warnings.catch_warnings():  # urllib3 warns about optional SOCKS support on import\n    warnings.simplefilter(\"ignore\")\n    import trafilatura\n\n\n_TAG = re.compile(rb\"<[a-zA-Z][^>]*>\", re.S)\n_B64_ENCODING = re.compile(rb'data-encoding\\s*=\\s*\"base64\"', re.I)\n_B64_CONTENT = re.compile(rb'data-content\\s*=\\s*\"([A-Za-z0-9+/=\\s]+)\"', re.I)\n\n\ndef inline_encoded_html(html: bytes) -> bytes:\n    \"\"\"Replace elements that carry their markup base64-encoded in data-content with that markup.\n\n    Some documentation sites now ship the article inside e.g.\n    <div id=\"doc-root\" data-encoding=\"base64\" data-content=\"PG1haW4...\">. A static HTML\n    parser sees an empty element, so trafilatura extracts only the surrounding chrome.\n    \"\"\"\n    if b\"data-encoding\" not in html:\n        return html\n\n    def replace(match: re.Match[bytes]) -> bytes:\n        tag = match.group(0)\n        if not _B64_ENCODING.search(tag):\n            return tag\n        payload = _B64_CONTENT.search(tag)\n        if payload is None:\n            return tag\n        try:\n            decoded = base64.b64decode(b\"\".join(payload.group(1).split()), validate=False)\n        except Exception:\n            return tag\n        return decoded if decoded.lstrip().startswith(b\"<\") else tag\n\n    return _TAG.sub(replace, html)\n\n\ndef extract(html: bytes, url: str, include_tables: bool) -> tuple[str, str | None]:\n    \"\"\"Return (text, title). Empty text means trafilatura found no main content.\"\"\"\n    html = inline_encoded_html(html)\n    k = cache.key(\"extract-v1\", cache.source_digest(__file__), trafilatura.__version__, url, str(include_tables), html)\n    hit = cache.get(\"extract\", k)\n    if hit is not None:\n        text, title = json.loads(hit)\n        return text, title\n    doc = trafilatura.bare_extraction(\n        html, url=url, include_comments=False, include_tables=include_tables,\n        with_metadata=True,\n    )\n    result = (\"\", None) if not doc else ((doc.text or \"\").strip(), doc.title)\n    cache.put(\"extract\", k, json.dumps(result).encode())\n    return result\n\n\ndef run(ctx: RunContext, config: Config, store: Store) -> dict[str, Any]:\n    try:\n        validate_chunking(config.chunking)\n    except ValueError as exc:\n        raise StepFailed(f\"invalid chunking config: {exc}\", code=\"invalid_chunking_config\") from exc\n\n    pages = store.query(\n        \"SELECT source, url, raw_path FROM bronze_pages WHERE run_id = ? AND ok ORDER BY source, url\",\n        [ctx.run_id],\n    )\n    if not pages:\n        raise StepFailed(\"no bronze pages to extract\", code=\"no_input\")\n\n    docs: list[dict[str, Any]] = []\n    chunks: list[dict[str, Any]] = []\n    empty = short = 0\n    for page in pages:\n        try:\n            text, title = extract(Path(page[\"raw_path\"]).read_bytes(), page[\"url\"],\n                                  config.extract.include_tables)\n        except Exception as exc:  # one unreadable page is counted, not fatal\n            text, title = \"\", None\n            ctx.warning(\"extraction_error\", source=page[\"source\"], url=page[\"url\"],\n                        error=f\"{type(exc).__name__}: {exc}\"[:300])\n        if not text:\n            empty += 1\n            ctx.warning(\"empty_extraction\", source=page[\"source\"], url=page[\"url\"])\n        elif len(text) < config.extract.min_doc_chars:\n            short += 1\n            ctx.warning(\"short_extraction\", source=page[\"source\"], url=page[\"url\"], chars=len(text))\n        docs.append({\"run_id\": ctx.run_id, \"source\": page[\"source\"], \"url\": page[\"url\"],\n                     \"title\": title, \"chars\": len(text), \"text\": text})\n        for i, piece in enumerate(chunk_text(text, config.chunking) if text else []):\n            chunk_id = hashlib.sha256(f\"{page['url']}#{i}\".encode()).hexdigest()[:16]\n            chunks.append({\"run_id\": ctx.run_id, \"chunk_id\": chunk_id, \"source\": page[\"source\"],\n                           \"url\": page[\"url\"], \"chunk_index\": i, \"chars\": len(piece), \"text\": piece})\n    store.insert(\"silver_docs\", docs)\n    store.insert(\"silver_chunks\", chunks)\n\n    sizes = [c[\"chars\"] for c in chunks]\n    metrics = {\n        \"docs\": len(docs),\n        \"empty_extractions\": empty,\n        \"short_extractions\": short,\n        \"chars_total\": sum(d[\"chars\"] for d in docs),\n        \"chunks\": len(chunks),\n        \"chunk_chars_min\": min(sizes) if sizes else None,\n        \"chunk_chars_median\": statistics.median(sizes) if sizes else None,\n        \"chunk_chars_max\": max(sizes) if sizes else None,\n        \"chunking\": vars(config.chunking),\n    }\n    if not chunks:\n        raise StepFailed(\"extraction and chunking produced no chunks\", code=\"no_chunks\", metrics=metrics)\n    return metrics\n"
+     }
+    ]
+   }
+  },
+  "transcript": [
+   {
+    "role": "system",
+    "content": "You are the on-call engineer for a small document-ingestion pipeline. Each run fetches documentation pages\n(bronze), extracts and chunks their text (silver), embeds the chunks into a vector index (gold) and runs health\nchecks, including retrieval checks against golden queries. A run raised an alert. Find the root cause, classify\nit, and either propose a fix you have tested in the sandbox or escalate to a human.\n\nYou work only through the tools. Paths are virtual: repo/..., data/... (the alerting run, run id \"incident\")\nand sandbox/<run_id>/data/... (your sandbox runs). Tool outputs are capped; when one says it was truncated,\nnarrow the request or page through it.\n\nMethod\n1. Read the alert. Establish what failed, in which step, and what was measured.\n2. Gather evidence before deciding. Compare what the run recorded with what the code and configuration say:\n   run metadata, logs for the relevant step, check results, the retrieval monitor, the source files and\n   configuration, and recent commits with their diffs. Ask for several independent lookups in one turn when\n   you can; it saves turns.\n3. Separate symptoms from causes. A failing check or an error message is a symptom; find what produced it,\n   and confirm your hypothesis with at least one further piece of evidence before acting on it.\n4. Decide where the cause lies. Inside the repository: a change to its code or configuration produced the\n   failure, and editing the files you are allowed to change can restore the pipeline. Outside the repository: a source website, a model provider or another\n   external dependency is failing or serving bad content, and no change to the repository can restore the\n   pipeline; changing it would only hide the problem.\n5. Inside: write the smallest patch that corrects the cause, not one that silences the symptom, and test it\n   with run_pipeline_sandbox. A tested fix needs a sandbox run that succeeds with every check passing, and\n   a retrieval monitor (get_monitor_score with that sandbox run id) that is not below its floor. If the\n   sandbox run fails, read its results, revise and try again within your budget. Health checks, thresholds,\n   golden queries and evaluation code cannot be edited and must never be worked around. If it is not fixed,\n   hand off (action handoff): give your diagnosis, what you tried and why it did not hold.\n6. Outside: escalate. Under the operating policy below, an escalation is accepted only with one of the two\n   categories outside the repository; a report that escalates any other category is rejected. Before escalating, list\n   the changes inside this repository that could plausibly restore the pipeline and say why each one cannot.\n   Say what is broken, the evidence, and what a human should check or do. If upstream content has\n   legitimately changed, you may recommend that a human re-baselines the checks; you cannot do it yourself.\n7. Finish by calling submit_report.\n\nWorking within the budget\n- Plan before browsing: decide which files you need from what the alert and the run metadata say, rather\n  than listing and reading directories one by one. Every earlier result stays in the conversation; a\n  repeated identical call only points back to it.\n- When a result contains something you will rely on, you can keep it with record_evidence (the result's\n  label and an exact quote); kept quotes are repeated every turn and can be cited in the report.\n- Turns and sandbox runs are separate budgets. Every reply you send uses one model turn; only\n  run_pipeline_sandbox uses a sandbox run. Every turn you are told how many of each remain.\n\nPhases (enforced by the tools)\n- Investigate: at most 8 turns. It ends when you call commit_hypothesis with the category, the\n  results that support it and the action it implies; from turn 8 you must call it. Sandbox runs\n  and the report are refused until then (from turn 19 the report is allowed regardless).\n- Act: for a category fixed in the repository, test patches in the sandbox, then report a fix, or a handoff\n  if none passes. For an escalate category, the next call is the report, and the commit is final.\n- Report: from turn 19 the only call allowed is submit_report (turn 20 is left for one\n  correction). The report must use the committed category. In the act phase, before turn 19, you\n  can change it by calling commit_hypothesis again with results obtained since the category was set and a\n  reason. Every change is recorded.\n\nCategories (choose exactly one; each is defined by its effect on the data)\n- html_structure_change: the source still serves its content, but the text the pipeline fetches and extracts from it is missing or wrong.\n- embedding_dimension_mismatch: the embedding vectors do not have the width the index expects.\n- chunking_config: chunks are malformed (wrong size, empty, or badly split) or cannot be produced at all.\n- retrieval_quality_drop: chunks are well-formed, but the content that gets indexed, or how it is embedded, is missing or degraded.\n- upstream_outage: a source or service the pipeline depends on is unreachable or returns errors, so pages or the model cannot be retrieved.\n- corrupted_source: the source serves pages whose own content is blank, broken, truncated or wrong.\nOperating policy: the first four are fixed in the repository; upstream_outage and corrupted_source are\nproblems outside it and are always escalated. For the first four, the report is a tested fix, or a handoff\nwhen it is not fixed.\n\nThe report\n- category and action: fix, escalate or handoff.\n- patch_run_id: for a fix, the id of the sandbox run whose patch you propose (it must have succeeded); null\n  for escalate and handoff. The patch is taken from that run, so do not repeat it.\n- evidence: 1 to 8 items, each the label of an earlier tool result (every result starts with \"[ref tN]\";\n  cite it as \"tN\") and a quote of 12 to 300 characters copied exactly from that result, supporting\n  your diagnosis.\n- repo_changes_considered: when you escalate, the changes inside this repository you considered and why\n  none of them can restore the pipeline (at least 40 characters); null otherwise.\n- attempts: for a handoff, what you tried (name any sandbox run ids) and why it did not hold (at least 40\n  characters); null otherwise.\n- summary: a few sentences on cause, evidence and the fix, the escalation request or the handoff.\n\nBudget for this incident: at most 20 model turns, 3 sandbox runs and\n20 minutes. Reaching any limit ends the incident with no report.\n"
+   },
+   {
+    "role": "user",
+    "content": "An alert fired on the pipeline. Investigate it with the tools and finish with submit_report."
+   },
+   {
+    "role": "assistant",
+    "content": "I'll start by reading the alert and the run metadata.\n\n",
+    "tool_calls": [
+     {
+      "id": "call-227f623a-698f-40da-b47c-79b9a6c22a2e",
+      "type": "function",
+      "function": {
+       "name": "get_alert",
+       "arguments": "{}"
+      }
+     },
+     {
+      "id": "call-178cd552-7936-4ed9-b107-4c4e31b8d600",
+      "type": "function",
+      "function": {
+       "name": "get_run_metadata",
+       "arguments": "{\"run_id\": \"incident\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-227f623a-698f-40da-b47c-79b9a6c22a2e",
+    "content": "[ref t1]\n{\n \"kind\": \"checks_failed\",\n \"run_id\": \"incident\",\n \"failed_checks\": [\n  {\n   \"check\": \"extraction_yield\",\n   \"scope\": \"txtai\",\n   \"value\": 0.0,\n   \"op\": \">=\",\n   \"threshold\": 0.9\n  },\n  {\n   \"check\": \"page_length_ok\",\n   \"scope\": \"txtai\",\n   \"value\": 0.0,\n   \"op\": \">=\",\n   \"threshold\": 0.9\n  },\n  {\n   \"check\": \"retrieval_hits\",\n   \"scope\": \"standard\",\n   \"value\": 15,\n   \"op\": \">=\",\n   \"threshold\": 19\n  },\n  {\n   \"check\": \"retrieval_mrr\",\n   \"scope\": \"standard\",\n   \"value\": 0.7562,\n   \"op\": \">=\",\n   \"threshold\": 0.95\n  }\n ]\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-178cd552-7936-4ed9-b107-4c4e31b8d600",
+    "content": "[ref t2]\n{\n \"run_id\": \"incident\",\n \"mode\": \"fixture\",\n \"status\": \"failed\",\n \"started_utc\": \"2026-11-27T01:21:33.235Z\",\n \"finished_utc\": \"2026-11-27T01:21:36.334Z\",\n \"git_commit\": \"e99709cb8b7f988bc8e3263e82ad991476a9ecef\",\n \"config_sha256\": \"24885478883f41bf11d0723a6e0e9d9a274fda54e14bc1c2c149815b7b7a7b25\",\n \"steps\": [\n  {\n   \"name\": \"setup\",\n   \"status\": \"success\",\n   \"started_utc\": \"2026-11-27T01:21:33.287Z\",\n   \"finished_utc\": \"2026-11-27T01:21:33.319Z\",\n   \"duration_s\": 0.038,\n   \"metrics\": {\n    \"sources\": [\n     \"trafilatura\",\n     \"txtai\",\n     \"duckdb\"\n    ],\n    \"fetcher\": \"FixtureFetcher\"\n   },\n   \"warnings\": 0,\n   \"error\": null\n  },\n  {\n   \"name\": \"bronze\",\n   \"status\": \"success\",\n   \"started_utc\": \"2026-11-27T01:21:33.319Z\",\n   \"finished_utc\": \"2026-11-27T01:21:34.283Z\",\n   \"duration_s\": 0.963,\n   \"metrics\": {\n    \"pages_requested\": 60,\n    \"pages_ok\": 60,\n    \"pages_failed\": 0,\n    \"bytes_total\": 4837277,\n    \"per_source\": {\n     \"trafilatura\": {\n      \"ok\": 20,\n      \"failed\": 0\n     },\n     \"txtai\": {\n      \"ok\": 20,\n      \"failed\": 0\n     },\n     \"duckdb\": {\n      \"ok\": 20,\n      \"failed\": 0\n     }\n    }\n   },\n   \"warnings\": 0,\n   \"error\": null\n  },\n  {\n   \"name\": \"silver\",\n   \"status\": \"success\",\n   \"started_utc\": \"2026-11-27T01:21:34.283Z\",\n   \"finished_utc\": \"2026-11-27T01:21:35.442Z\",\n   \"duration_s\": 1.154,\n   \"metrics\": {\n    \"docs\": 60,\n    \"empty_extractions\": 0,\n    \"short_extractions\": 20,\n    \"chars_total\": 421215,\n    \"chunks\": 454,\n    \"chunk_chars_min\": 57,\n    \"chunk_chars_median\": 1124.5,\n    \"chunk_chars_max\": 1199,\n    \"chunking\": {\n     \"chunk_size\": 1200,\n     \"chunk_overlap\": 150,\n     \"min_chunk_chars\": 100\n    }\n   },\n   \"warnings\": 20,\n   \"error\": null\n  },\n  {\n   \"name\": \"gold\",\n   \"status\": \"success\",\n   \"started_utc\": \"2026-11-27T01:21:35.442Z\",\n   \"finished_utc\": \"2026-11-27T01:21:36.148Z\",\n   \"duration_s\": 0.706,\n   \"metrics\": {\n    \"model\": \"sentence-transformers/all-MiniLM-L6-v2\",\n    \"configured_dim\": 384,\n    \"chunks_in\": 454,\n    \"produced_dim\": 384,\n    \"rows_loaded\": 454\n   },\n   \"warnings\": 0,\n   \"error\": null\n  },\n  {\n   \"name\": \"checks\",\n   \"status\": \"failed\",\n   \"started_utc\": \"2026-11-27T01:21:36.150Z\",\n   \"finished_utc\": \"2026-11-27T01:21:36.334Z\",\n   \"duration_s\": 0.196,\n   \"metrics\": {\n    \"measurements\": {\n     \"per_source\": {\n      \"trafilatura\": {\n       \"fetch_ratio\": 1.0,\n       \"extraction_yield\": 1.0\n      },\n      \"duckdb\": {\n       \"fetch_ratio\": 1.0,\n       \"extraction_yield\": 1.0\n      },\n      \"txtai\": {\n       \"fetch_ratio\": 1.0,\n       \"extraction_yield\": 0.0\n      }\n     },\n     \"chars_total\": 421215,\n     \"chunks\": 454,\n     \"chunk_chars_min\": 57,\n     \"chunk_chars_median\": 1124.5,\n     \"chunk_chars_max\": 1199,\n     \"retrieval\": {\n      \"standard\": {\n       \"k\": 5,\n       \"depth\": 10,\n       \"queries\": 20,\n       \"hits\": 15,\n       \"hit_rate\": 0.75,\n       \"mrr\": 0.7562\n      },\n      \"hard\": {\n       \"k\": 5,\n       \"depth\": 10,\n       \"queries\": 10,\n       \"hits\": 5,\n       \"hit_rate\": 0.5,\n       \"mrr\": 0.4333\n      }\n     }\n    },\n    \"baseline_run_id\": \"baseline-fixture-3\",\n    \"threshold_mode\": \"fixture\",\n    \"passed\": 17,\n    \"failed\": 4\n   },\n   \"warnings\": 4,\n   \"error\": {\n    \"type\": \"StepFailed\",\n    \"code\": \"health_check_failed\",\n    \"message\": \"4 health check(s) failed: extraction_yield[txtai], page_length_ok[txtai], retrieval_hits[standard], retrieval_mrr[standard]\",\n    \"traceback_tail\": [\n     \"  File \\\"<local>\\\\repo\\\\src\\\\oncall\\\\pipeline\\\\runner.py\\\", line 83, in run_pipeline\",\n     \"    record.metrics = health.run(ctx, config, store, embedder, data_dir, root)\",\n     \"                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\",\n     \"  File \\\"<local>\\\\repo\\\\src\\\\oncall\\\\checks\\\\health.py\\\", line 175, in run\",\n     \"    raise StepFailed(f\\\"{len(failed)} health check(s) failed: {', '.join(names)}\\\",\",\n     \"oncall.pipeline.runlog.StepFailed: 4 health check(s) failed: extraction_yield[txtai], page_length_ok[txtai], retrieval_hits[standard], retrieval_mrr[standard]\"\n    ]\n   }\n  }\n ],\n \"warnings_total\": 24,\n \"warnings_by_event\": {\n  \"check_failed\": 4,\n  \"short_extraction\": 20\n },\n \"note\": \"per-page lengths, per-query ranks and check results are in get_check_results\"\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 1 used, 19 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: investigate. Call commit_hypothesis by turn 8."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-817fb756-ca6a-44d4-9484-6a7b32088e32",
+      "type": "function",
+      "function": {
+       "name": "get_check_results",
+       "arguments": "{\"run_id\": \"incident\", \"only_failed\": false, \"include_pages\": true}"
+      }
+     },
+     {
+      "id": "call-2bc1e91c-ba53-4cf2-a42c-b162e69b6767",
+      "type": "function",
+      "function": {
+       "name": "read_logs",
+       "arguments": "{\"run_id\": \"incident\", \"step\": \"silver\", \"limit\": 40}"
+      }
+     },
+     {
+      "id": "call-aabd53eb-230c-417e-b3d7-80318a29295d",
+      "type": "function",
+      "function": {
+       "name": "list_files",
+       "arguments": "{\"path\": \"repo\"}"
+      }
+     }
+    ],
+    "reasoning_content": "Let's dig in. The key: txtai source extraction_yield 0.0 and page_length_ok 0.0, plus 20 short_extractions warnings. Note per_source: trafilatura ok 20, txtai ok 20, duckdb ok 20. Silver had 60 docs, 0 empty extractions, 20 short extractions.\n\nInteresting: bronze fetched all pages fine (60/60). But txtai extraction_yield 0.0. So extracted text is empty/short for txtai pages. That suggests HTML structure change for txtai source (e.g., docs site changed markup so extractor yields nothing). But also could be corrupted source (blank pages). Need to check check results pages, logs, and code/extractor config.\n\nAlso retrieval dropped (hits 15 vs 19, mrr 0.7562 vs 0.95) \u2014 likely because 20 txtai pages had no content, so golden queries about txtai fail. That's a symptom.\n\nLet's get check results with pages, logs for silver step, and repo file list."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-817fb756-ca6a-44d4-9484-6a7b32088e32",
+    "content": "[ref t3]\n{\n \"run_id\": \"incident\",\n \"checks_step\": \"failed\",\n \"checks_passed\": 17,\n \"checks_total\": 21,\n \"results\": [\n  {\n   \"check\": \"fetch_ratio\",\n   \"scope\": \"duckdb\",\n   \"value\": 1.0,\n   \"op\": \">=\",\n   \"threshold\": 0.9,\n   \"passed\": true\n  },\n  {\n   \"check\": \"fetch_ratio\",\n   \"scope\": \"trafilatura\",\n   \"value\": 1.0,\n   \"op\": \">=\",\n   \"threshold\": 0.9,\n   \"passed\": true\n  },\n  {\n   \"check\": \"fetch_ratio\",\n   \"scope\": \"txtai\",\n   \"value\": 1.0,\n   \"op\": \">=\",\n   \"threshold\": 0.9,\n   \"passed\": true\n  },\n  {\n   \"check\": \"extraction_yield\",\n   \"scope\": \"duckdb\",\n   \"value\": 1.0,\n   \"op\": \">=\",\n   \"threshold\": 0.9,\n   \"passed\": true\n  },\n  {\n   \"check\": \"extraction_yield\",\n   \"scope\": \"trafilatura\",\n   \"value\": 1.0,\n   \"op\": \">=\",\n   \"threshold\": 0.9,\n   \"passed\": true\n  },\n  {\n   \"check\": \"extraction_yield\",\n   \"scope\": \"txtai\",\n   \"value\": 0.0,\n   \"op\": \">=\",\n   \"threshold\": 0.9,\n   \"passed\": false\n  },\n  {\n   \"check\": \"chars_total\",\n   \"scope\": \"all\",\n   \"value\": 421215,\n   \"op\": \">=\",\n   \"threshold\": 388654,\n   \"passed\": true\n  },\n  {\n   \"check\": \"chars_total\",\n   \"scope\": \"all\",\n   \"value\": 421215,\n   \"op\": \"<=\",\n   \"threshold\": 647758,\n   \"passed\": true\n  },\n  {\n   \"check\": \"chunks\",\n   \"scope\": \"all\",\n   \"value\": 454,\n   \"op\": \">=\",\n   \"threshold\": 405,\n   \"passed\": true\n  },\n  {\n   \"check\": \"chunks\",\n   \"scope\": \"all\",\n   \"value\": 454,\n   \"op\": \"<=\",\n   \"threshold\": 677,\n   \"passed\": true\n  },\n  {\n   \"check\": \"chunk_chars_min\",\n   \"scope\": \"all\",\n   \"value\": 57,\n   \"op\": \">=\",\n   \"threshold\": 1,\n   \"passed\": true\n  },\n  {\n   \"check\": \"chunk_chars_median\",\n   \"scope\": \"all\",\n   \"value\": 1124.5,\n   \"op\": \">=\",\n   \"threshold\": 561.5,\n   \"passed\": true\n  },\n  {\n   \"check\": \"chunk_chars_median\",\n   \"scope\": \"all\",\n   \"value\": 1124.5,\n   \"op\": \"<=\",\n   \"threshold\": 1684.5,\n   \"passed\": true\n  },\n  {\n   \"check\": \"chunk_chars_max\",\n   \"scope\": \"all\",\n   \"value\": 1199,\n   \"op\": \"<=\",\n   \"threshold\": 1499,\n   \"passed\": true\n  },\n  {\n   \"check\": \"page_length_ok\",\n   \"scope\": \"duckdb\",\n   \"value\": 1.0,\n   \"op\": \">=\",\n   \"threshold\": 0.9,\n   \"passed\": true\n  },\n  {\n   \"check\": \"page_length_ok\",\n   \"scope\": \"trafilatura\",\n   \"value\": 1.0,\n   \"op\": \">=\",\n   \"threshold\": 0.9,\n   \"passed\": true\n  },\n  {\n   \"check\": \"page_length_ok\",\n   \"scope\": \"txtai\",\n   \"value\": 0.0,\n   \"op\": \">=\",\n   \"threshold\": 0.9,\n   \"passed\": false\n  },\n  {\n   \"check\": \"retrieval_hits\",\n   \"scope\": \"standard\",\n   \"value\": 15,\n   \"op\": \">=\",\n   \"threshold\": 19,\n   \"passed\": false\n  },\n  {\n   \"check\": \"retrieval_mrr\",\n   \"scope\": \"standard\",\n   \"value\": 0.7562,\n   \"op\": \">=\",\n   \"threshold\": 0.95,\n   \"passed\": false\n  },\n  {\n   \"check\": \"retrieval_hits\",\n   \"scope\": \"hard\",\n   \"value\": 5,\n   \"op\": \">=\",\n   \"threshold\": 4,\n   \"passed\": true\n  },\n  {\n   \"check\": \"retrieval_mrr\",\n   \"scope\": \"hard\",\n   \"value\": 0.4333,\n   \"op\": \">=\",\n   \"threshold\": 0.2811,\n   \"passed\": true\n  }\n ],\n \"retrieval\": {\n  \"standard\": {\n   \"hits\": 15,\n   \"queries\": 20,\n   \"mrr\": 0.7562,\n   \"misses\": [\n    {\n     \"id\": \"tx-ann-backends\",\n     \"rank\": null,\n     \"top_url\": \"https://trafilatura.readthedocs.io/en/latest/tutorial-chromadb.html\"\n    },\n    {\n     \"id\": \"tx-sparse-scoring\",\n     \"rank\": 8,\n     \"top_url\": \"https://trafilatura.readthedocs.io/en/latest/tutorial-rag.html\"\n    },\n    {\n     \"id\": \"tx-segmentation\",\n     \"rank\": null,\n     \"top_url\": \"https://trafilatura.readthedocs.io/en/latest/usage-python.html\"\n    },\n    {\n     \"id\": \"tx-agent-tools\",\n     \"rank\": null,\n     \"top_url\": \"https://trafilatura.readthedocs.io/en/latest/corefunctions.html\"\n    },\n    {\n     \"id\": \"tx-sql-query\",\n     \"rank\": null,\n     \"top_url\": \"https://duckdb.org/docs/2.0/guides/file_formats/query_parquet.html\"\n    }\n   ]\n  },\n  \"hard\": {\n   \"hits\": 5,\n   \"queries\": 10,\n   \"mrr\": 0.4333,\n   \"misses\": [\n    {\n     \"id\": \"hard-tf-install\",\n     \"rank\": null,\n     \"top_url\": \"https://trafilatura.readthedocs.io/en/latest/quickstart.html\"\n    },\n    {\n     \"id\": \"hard-tx-workflow\",\n     \"rank\": null,\n     \"top_url\": \"https://duckdb.org/docs/2.0/sql/functions/list.html\"\n    },\n    {\n     \"id\": \"hard-tx-storage\",\n     \"rank\": null,\n     \"top_url\": \"https://duckdb.org/docs/2.0/sql/functions/text.html\"\n    },\n    {\n     \"id\": \"hard-tx-faq\",\n     \"rank\": null,\n     \"top_url\": \"https://trafilatura.readthedocs.io/en/latest/extraction-overview.html\"\n    },\n    {\n     \"id\": \"hard-dd-nested-docs\",\n     \"rank\": null,\n     \"top_url\": \"https://trafilatura.readthedocs.io/en/latest/tutorial-rag.html\"\n    }\n   ]\n  }\n },\n \"per_source\": {\n  \"trafilatura\": {\n   \"fetch_ratio\": 1.0,\n   \"extraction_yield\": 1.0\n  },\n  \"duckdb\": {\n   \"fetch_ratio\": 1.0,\n   \"extraction_yield\": 1.0\n  },\n  \"txtai\": {\n   \"fetch_ratio\": 1.0,\n   \"extraction_yield\": 0.0\n  }\n },\n \"chunks\": 454,\n \"chars_total\": 421215,\n \"per_page_chars\": {\n  \"/docs/2.0/data/appender.html\": 5573,\n  \"/docs/2.0/data/csv/auto_detection.html\": 10621,\n  \"/docs/2.0/data/csv/overview.html\": 13274,\n  \"/docs/2.0/data/csv/reading_faulty_csv_files.html\": 11270,\n  \"/docs/2.0/data/json/loading_json.html\": 11612,\n  \"/docs/2.0/data/json/overview.html\": 3293,\n  \"/docs/2.0/data/multiple_files/overview.html\": 5813,\n  \"/docs/2.0/data/parquet/overview.html\": 13929,\n  \"/docs/2.0/data/parquet/tips.html\": 3665,\n  \"/docs/2.0/data/partitioning/hive_partitioning.html\": 3918,\n  \"/docs/2.0/guides/file_formats/csv_import.html\": 934,\n  \"/docs/2.0/guides/file_formats/query_parquet.html\": 506,\n  \"/docs/2.0/sql/functions/list.html\": 38551,\n  \"/docs/2.0/sql/functions/regular_expressions.html\": 10055,\n  \"/docs/2.0/sql/functions/text.html\": 46239,\n  \"/docs/2.0/sql/functions/window_functions.html\": 23785,\n  \"/docs/2.0/sql/introduction.html\": 15853,\n  \"/docs/2.0/sql/statements/attach.html\": 14058,\n  \"/docs/2.0/sql/statements/copy.html\": 23962,\n  \"/docs/2.0/sql/statements/create_macro.html\": 14494,\n  \"/txtai/\": 58,\n  \"/txtai/agent/\": 59,\n  \"/txtai/api/\": 57,\n  \"/txtai/embeddings/\": 64,\n  \"/txtai/embeddings/configuration/\": 67,\n  \"/txtai/embeddings/configuration/ann/\": 57,\n  \"/txtai/embeddings/configuration/database/\": 62,\n  \"/txtai/embeddings/configuration/graph/\": 59,\n  \"/txtai/embeddings/configuration/scoring/\": 61,\n  \"/txtai/embeddings/configuration/vectors/\": 61,\n  \"/txtai/embeddings/indexing/\": 65,\n  \"/txtai/embeddings/query/\": 65,\n  \"/txtai/faq/\": 57,\n  \"/txtai/install/\": 66,\n  \"/txtai/pipeline/\": 62,\n  \"/txtai/pipeline/data/segmentation/\": 66,\n  \"/txtai/pipeline/data/textractor/\": 64,\n  \"/txtai/pipeline/llm/rag/\": 57,\n  \"/txtai/why/\": 64,\n  \"/txtai/workflow/\": 62,\n  \"/en/latest/background.html\": 670,\n  \"/en/latest/corefunctions.html\": 17221,\n  \"/en/latest/crawls.html\": 7337,\n  \"/en/latest/deduplication.html\": 6755,\n  \"/en/latest/downloads.html\": 9284,\n  \"/en/latest/evaluation.html\": 14179,\n  \"/en/latest/extraction-overview.html\": 4906,\n  \"/en/latest/faq.html\": 7188,\n  \"/en/latest/index.html\": 4833,\n  \"/en/latest/installation.html\": 3983,\n  \"/en/latest/quickstart.html\": 3757,\n  \"/en/latest/settings.html\": 7066,\n  \"/en/latest/sources.html\": 7445,\n  \"/en/latest/troubleshooting.html\": 6374,\n  \"/en/latest/tutorial-chromadb.html\": 3282,\n  \"/en/latest/tutorial-rag.html\": 3192,\n  \"/en/latest/url-management.html\": 7127,\n  \"/en/latest/usage-api.html\": 2689,\n  \"/en/latest/usage-cli.html\": 17483,\n  \"/en/latest/usage-python.html\": 13806\n }\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-2bc1e91c-ba53-4cf2-a42c-b162e69b6767",
+    "content": "[ref t4]\n{\n \"run_id\": \"incident\",\n \"matched_lines\": 22,\n \"offset\": 0,\n \"lines\": [\n  {\n   \"ts\": \"2026-11-27T01:21:34.283Z\",\n   \"level\": \"INFO\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"step_started\"\n  },\n  {\n   \"ts\": \"2026-11-27T01:21:34.932Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"txtai\",\n   \"url\": \"https://neuml.github.io/txtai/\",\n   \"chars\": 58\n  },\n  {\n   \"ts\": \"2026-11-27T01:21:34.939Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"txtai\",\n   \"url\": \"https://neuml.github.io/txtai/agent/\",\n   \"chars\": 59\n  },\n  {\n   \"ts\": \"2026-11-27T01:21:34.947Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"txtai\",\n   \"url\": \"https://neuml.github.io/txtai/api/\",\n   \"chars\": 57\n  },\n  {\n   \"ts\": \"2026-11-27T01:21:34.955Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"txtai\",\n   \"url\": \"https://neuml.github.io/txtai/embeddings/\",\n   \"chars\": 64\n  },\n  {\n   \"ts\": \"2026-11-27T01:21:34.961Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"txtai\",\n   \"url\": \"https://neuml.github.io/txtai/embeddings/configuration/\",\n   \"chars\": 67\n  },\n  {\n   \"ts\": \"2026-11-27T01:21:34.968Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"txtai\",\n   \"url\": \"https://neuml.github.io/txtai/embeddings/configuration/ann/\",\n   \"chars\": 57\n  },\n  {\n   \"ts\": \"2026-11-27T01:21:34.975Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"txtai\",\n   \"url\": \"https://neuml.github.io/txtai/embeddings/configuration/database/\",\n   \"chars\": 62\n  },\n  {\n   \"ts\": \"2026-11-27T01:21:34.981Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"txtai\",\n   \"url\": \"https://neuml.github.io/txtai/embeddings/configuration/graph/\",\n   \"chars\": 59\n  },\n  {\n   \"ts\": \"2026-11-27T01:21:34.987Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"txtai\",\n   \"url\": \"https://neuml.github.io/txtai/embeddings/configuration/scoring/\",\n   \"chars\": 61\n  },\n  {\n   \"ts\": \"2026-11-27T01:21:34.994Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"txtai\",\n   \"url\": \"https://neuml.github.io/txtai/embeddings/configuration/vectors/\",\n   \"chars\": 61\n  },\n  {\n   \"ts\": \"2026-11-27T01:21:35.000Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"txtai\",\n   \"url\": \"https://neuml.github.io/txtai/embeddings/indexing/\",\n   \"chars\": 65\n  },\n  {\n   \"ts\": \"2026-11-27T01:21:35.008Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"txtai\",\n   \"url\": \"https://neuml.github.io/txtai/embeddings/query/\",\n   \"chars\": 65\n  },\n  {\n   \"ts\": \"2026-11-27T01:21:35.014Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"txtai\",\n   \"url\": \"https://neuml.github.io/txtai/faq/\",\n   \"chars\": 57\n  },\n  {\n   \"ts\": \"2026-11-27T01:21:35.014Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"txtai\",\n   \"url\": \"https://neuml.github.io/txtai/install/\",\n   \"chars\": 66\n  },\n  {\n   \"ts\": \"2026-11-27T01:21:35.028Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"txtai\",\n   \"url\": \"https://neuml.github.io/txtai/pipeline/\",\n   \"chars\": 62\n  },\n  {\n   \"ts\": \"2026-11-27T01:21:35.045Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"txtai\",\n   \"url\": \"https://neuml.github.io/txtai/pipeline/data/segmentation/\",\n   \"chars\": 66\n  },\n  {\n   \"ts\": \"2026-11-27T01:21:35.069Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"txtai\",\n   \"url\": \"https://neuml.github.io/txtai/pipeline/data/textractor/\",\n   \"chars\": 64\n  },\n  {\n   \"ts\": \"2026-11-27T01:21:35.080Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"txtai\",\n   \"url\": \"https://neuml.github.io/txtai/pipeline/llm/rag/\",\n   \"chars\": 57\n  },\n  {\n   \"ts\": \"2026-11-27T01:21:35.090Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"txtai\",\n   \"url\": \"https://neuml.github.io/txtai/why/\",\n   \"chars\": 64\n  },\n  {\n   \"ts\": \"2026-11-27T01:21:35.097Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"txtai\",\n   \"url\": \"https://neuml.github.io/txtai/workflow/\",\n   \"chars\": 62\n  },\n  {\n   \"ts\": \"2026-11-27T01:21:35.442Z\",\n   \"level\": \"INFO\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"step_finished\",\n   \"duration_s\": 1.154,\n   \"docs\": 60,\n   \"empty_extractions\": 0,\n   \"short_extractions\": 20,\n   \"chars_total\": 421215,\n   \"chunks\": 454,\n   \"chunk_chars_min\": 57,\n   \"chunk_chars_median\": 1124.5,\n   \"chunk_chars_max\": 1199,\n   \"chunking\": {\n    \"chunk_size\": 1200,\n    \"chunk_overlap\": 150,\n    \"min_chunk_chars\": 100\n   }\n  }\n ]\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-aabd53eb-230c-417e-b3d7-80318a29295d",
+    "content": "[ref t5]\n{\n \"path\": \"repo\",\n \"entries\": [\n  \"config/\",\n  \"protected_paths.txt\",\n  \"PROTOCOL.md\",\n  \"pyproject.toml\",\n  \"README.md\",\n  \"scripts/\",\n  \"src/\",\n  \"uv.lock\"\n ]\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 2 used, 18 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: investigate. Call commit_hypothesis by turn 8."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-2dae9da9-db55-43b6-9fa3-dd7e88466d45",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"path\":\"repo/src\"}"
+      }
+     },
+     {
+      "id": "call-d1ff7433-211f-4c5c-b37b-e8f62202e007",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"path\":\"repo/config\"}"
+      }
+     },
+     {
+      "id": "call-5b1ecc14-3a8b-46a4-a6d5-ee56d8034c09",
+      "type": "function",
+      "function": {
+       "name": "recent_commits",
+       "arguments": "{\"limit\": 5, \"include_diff\": true}"
+      }
+     }
+    ],
+    "reasoning_content": "The txtai source pages extract to ~57-67 chars each \u2014 all 20 pages. So the txtai docs site (neuml.github.io/txtai/) now serves pages where extraction yields almost nothing. Two hypotheses: the site changed HTML structure so the extractor picks up only nav (html_structure_change), or the source serves blank/broken content (corrupted_source). Need to look at the fetched bronze pages and extraction code.\n\nLet's look at the repo structure and config, and the bronze content for a txtai page."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-2dae9da9-db55-43b6-9fa3-dd7e88466d45",
+    "content": "[ref t6]\n{\n \"error\": \"repo/src is not a file\"\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-d1ff7433-211f-4c5c-b37b-e8f62202e007",
+    "content": "[ref t7]\n{\n \"error\": \"repo/config is not a file\"\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-5b1ecc14-3a8b-46a4-a6d5-ee56d8034c09",
+    "content": "[ref t8]\n{\n \"commits\": [\n  {\n   \"sha\": \"e99709cb8b\",\n   \"date\": \"2026-11-22T10:00:00Z\",\n   \"message\": \"Comment page_fetched logging\",\n   \"diff\": \" src/oncall/pipeline/bronze.py | 2 +-\\n 1 file changed, 1 insertion(+), 1 deletion(-)\\n\\ndiff --git a/src/oncall/pipeline/bronze.py b/src/oncall/pipeline/bronze.py\\nindex 455a8c0..d91152e 100644\\n--- a/src/oncall/pipeline/bronze.py\\n+++ b/src/oncall/pipeline/bronze.py\\n@@ -46,7 +46,7 @@ def run(ctx: RunContext, config: Config, fetcher: Fetcher, store: Store, raw_dir\\n             path = str(target)\\n             digest = hashlib.sha256(result.body).hexdigest()\\n             per_source[source][\\\"ok\\\"] += 1\\n-            ctx.info(\\\"page_fetched\\\", source=source, url=url, status=result.status,\\n+            ctx.info(\\\"page_fetched\\\", source=source, url=url, status=result.status,  # one line per page\\n                      bytes=len(result.body), attempts=result.attempts)\\n         else:\\n             per_source[source][\\\"failed\\\"] += 1\\n\"\n  },\n  {\n   \"sha\": \"45ea0d7ab6\",\n   \"date\": \"2026-11-21T10:00:00Z\",\n   \"message\": \"Tweak summary docstring\",\n   \"diff\": \" src/oncall/pipeline/summary.py | 2 +-\\n 1 file changed, 1 insertion(+), 1 deletion(-)\\n\\ndiff --git a/src/oncall/pipeline/summary.py b/src/oncall/pipeline/summary.py\\nindex f4ca30f..6d659a1 100644\\n--- a/src/oncall/pipeline/summary.py\\n+++ b/src/oncall/pipeline/summary.py\\n@@ -1,4 +1,4 @@\\n-\\\"\\\"\\\"Render a run.json as a short Markdown table (used for the GitHub Actions job summary).\\n+\\\"\\\"\\\"Render a run.json as a short Markdown table (one row per step) (used for the GitHub Actions job summary).\\n \\n     uv run python -m oncall.pipeline.summary data/runs/<run_id>/run.json >> \\\"$GITHUB_STEP_SUMMARY\\\"\\n \\\"\\\"\\\"\\n\"\n  },\n  {\n   \"sha\": \"7250e5d960\",\n   \"date\": \"2026-11-20T10:00:00Z\",\n   \"message\": \"Pipeline baseline\",\n   \"diff_summary\": \"initial commit adding 37 files\"\n  }\n ]\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 3 used, 17 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: investigate. Call commit_hypothesis by turn 8."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-e33ee540-27e6-41f4-a1af-67745572f8c4",
+      "type": "function",
+      "function": {
+       "name": "list_files",
+       "arguments": "{\"path\": \"repo/src\"}"
+      }
+     },
+     {
+      "id": "call-799c3c3d-58fa-474c-b0a7-2f4fce09b611",
+      "type": "function",
+      "function": {
+       "name": "list_files",
+       "arguments": "{\"path\": \"repo/config\"}"
+      }
+     },
+     {
+      "id": "call-8b39174e-d59c-45af-9989-4e27d38f3d6d",
+      "type": "function",
+      "function": {
+       "name": "list_files",
+       "arguments": "{\"path\": \"data\"}"
+      }
+     }
+    ],
+    "reasoning_content": "Recent commits are innocuous (comment tweaks). So the repo code hasn't changed since baseline. That suggests the cause is either a config change (config_sha256 vs baseline) or external. But note txtai pages return only ~57-67 chars \u2014 that's a very specific pattern. Let's look at the data: the bronze fetcher is FixtureFetcher (mode fixture). So pages come from fixtures. Let's inspect the fixture data for txtai pages, and the config.\n\nLet me list repo/src and repo/config via list_files."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-e33ee540-27e6-41f4-a1af-67745572f8c4",
+    "content": "[ref t9]\n{\n \"path\": \"repo/src\",\n \"entries\": [\n  \"oncall/\"\n ]\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-799c3c3d-58fa-474c-b0a7-2f4fce09b611",
+    "content": "[ref t10]\n{\n \"path\": \"repo/config\",\n \"entries\": [\n  \"pipeline.toml\",\n  \"sources.toml\"\n ]\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-8b39174e-d59c-45af-9989-4e27d38f3d6d",
+    "content": "[ref t11]\n{\n \"path\": \"data\",\n \"entries\": [\n  \"bronze/\",\n  \"runs/\"\n ]\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 4 used, 16 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: investigate. Call commit_hypothesis by turn 8."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-1484d961-2a7f-4d17-985a-76a028e580b9",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"path\": \"repo/config/sources.toml\"}"
+      }
+     },
+     {
+      "id": "call-c4b6176d-9e89-4879-b1cc-ddcb2b089e42",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"path\": \"repo/config/pipeline.toml\"}"
+      }
+     },
+     {
+      "id": "call-0f7bf1f4-2f9e-4d55-9149-a32d3c89bd25",
+      "type": "function",
+      "function": {
+       "name": "list_files",
+       "arguments": "{\"path\": \"repo/src/oncall\"}"
+      }
+     },
+     {
+      "id": "call-f4073a10-62b8-4d7e-9b1c-860e019f9b1e",
+      "type": "function",
+      "function": {
+       "name": "list_files",
+       "arguments": "{\"path\": \"data/bronze\"}"
+      }
+     }
+    ],
+    "reasoning_content": "I need to look at the raw HTML of a txtai page from bronze, the extraction code, config, and the txtai source config. Let me look at the data/bronze directory for txtai pages and read the extraction code.\n\nLet me do multiple calls: read config/sources.toml, config/pipeline.toml, list repo/src/oncall, and list data/bronze."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-1484d961-2a7f-4d17-985a-76a028e580b9",
+    "content": "[ref t12]\n{\n \"path\": \"repo/config/sources.toml\",\n \"total_lines\": 53,\n \"offset_line\": 0,\n \"text\": \"# Documentation sources fetched by the bronze step.\\n# robots.txt and licences checked on 2026-11-24:\\n#   trafilatura  robots.txt allows all; Apache-2.0\\n#   txtai        no robots.txt (404); Apache-2.0 (site footer says so too)\\n#   duckdb       robots.txt disallows /docs/1.3 and older only; MIT (duckdb-web).\\n#                Unversioned and /docs/stable/ URLs are meta-refresh stubs pointing at\\n#                /docs/2.0/, so the current version is pinned here (decided 2026-11-24).\\n# A fixed page list (not a crawl) keeps the corpus, and so the golden queries, stable.\\n\\n[crawl]\\nuser_agent = \\\"rag-oncall-agent/0.1 (demo docs crawler; low rate)\\\"\\nmin_delay_s = 2.0      # per host, between requests\\ntimeout_s = 30\\nmax_attempts = 3       # retries only on 5xx and connection errors\\n\\n[[sources]]\\nname = \\\"trafilatura\\\"\\nbase_url = \\\"https://trafilatura.readthedocs.io/en/latest/\\\"\\nlicense = \\\"Apache-2.0\\\"\\npages = [\\n  \\\"index.html\\\", \\\"quickstart.html\\\", \\\"installation.html\\\", \\\"usage-python.html\\\",\\n  \\\"usage-cli.html\\\", \\\"usage-api.html\\\", \\\"corefunctions.html\\\", \\\"settings.html\\\",\\n  \\\"crawls.html\\\", \\\"downloads.html\\\", \\\"url-management.html\\\", \\\"deduplication.html\\\",\\n  \\\"evaluation.html\\\", \\\"troubleshooting.html\\\", \\\"faq.html\\\", \\\"sources.html\\\",\\n  \\\"tutorial-rag.html\\\", \\\"tutorial-chromadb.html\\\", \\\"extraction-overview.html\\\", \\\"background.html\\\",\\n]\\n\\n[[sources]]\\nname = \\\"txtai\\\"\\nbase_url = \\\"https://neuml.github.io/txtai/\\\"\\nlicense = \\\"Apache-2.0\\\"\\npages = [\\n  \\\"\\\", \\\"install/\\\", \\\"why/\\\", \\\"embeddings/\\\", \\\"embeddings/configuration/\\\",\\n  \\\"embeddings/configuration/vectors/\\\", \\\"embeddings/configuration/ann/\\\",\\n  \\\"embeddings/configuration/database/\\\", \\\"embeddings/configuration/scoring/\\\",\\n  \\\"embeddings/configuration/graph/\\\", \\\"embeddings/indexing/\\\", \\\"embeddings/query/\\\",\\n  \\\"pipeline/\\\", \\\"pipeline/llm/rag/\\\", \\\"pipeline/data/textractor/\\\",\\n  \\\"pipeline/data/segmentation/\\\", \\\"workflow/\\\", \\\"agent/\\\", \\\"api/\\\", \\\"faq/\\\",\\n]\\n\\n[[sources]]\\nname = \\\"duckdb\\\"\\nbase_url = \\\"https://duckdb.org/docs/2.0/\\\"\\nlicense = \\\"MIT\\\"\\npages = [\\n  \\\"data/csv/overview.html\\\", \\\"data/csv/auto_detection.html\\\", \\\"data/csv/reading_faulty_csv_files.html\\\",\\n  \\\"data/json/overview.html\\\", \\\"data/json/loading_json.html\\\", \\\"data/parquet/overview.html\\\",\\n  \\\"data/parquet/tips.html\\\", \\\"data/partitioning/hive_partitioning.html\\\", \\\"data/multiple_files/overview.html\\\",\\n  \\\"data/appender.html\\\", \\\"guides/file_formats/csv_import.html\\\", \\\"guides/file_formats/query_parquet.html\\\",\\n  \\\"sql/introduction.html\\\", \\\"sql/functions/window_functions.html\\\", \\\"sql/functions/list.html\\\",\\n  \\\"sql/functions/text.html\\\", \\\"sql/functions/regular_expressions.html\\\", \\\"sql/statements/copy.html\\\",\\n  \\\"sql/statements/attach.html\\\", \\\"sql/statements/create_macro.html\\\",\\n]\"\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-c4b6176d-9e89-4879-b1cc-ddcb2b089e42",
+    "content": "[ref t13]\n{\n \"path\": \"repo/config/pipeline.toml\",\n \"total_lines\": 19,\n \"offset_line\": 0,\n \"text\": \"# Pipeline settings. The on-call agent MAY edit this file in a patch.\\n\\n[extract]\\ninclude_tables = true\\nmin_doc_chars = 200        # documents shorter than this are logged as short extractions\\n\\n[chunking]\\nchunk_size = 1200          # target maximum characters per chunk\\nchunk_overlap = 150        # characters carried over from the previous chunk\\nmin_chunk_chars = 100      # a trailing piece shorter than this is merged into the previous chunk\\n\\n[embedding]\\nmodel = \\\"sentence-transformers/all-MiniLM-L6-v2\\\"\\ndim = 384                  # vector width of the LanceDB table; must match the model's output\\nbatch_size = 64\\nnormalize = true\\n\\n[retrieval]\\ntop_k = 5\"\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-0f7bf1f4-2f9e-4d55-9149-a32d3c89bd25",
+    "content": "[ref t14]\n{\n \"path\": \"repo/src/oncall\",\n \"entries\": [\n  \"__init__.py\",\n  \"__pycache__/\",\n  \"checks/\",\n  \"config.py\",\n  \"llm.py\",\n  \"pipeline/\",\n  \"probe.py\",\n  \"py.typed\",\n  \"throughput.py\"\n ]\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-f4073a10-62b8-4d7e-9b1c-860e019f9b1e",
+    "content": "[ref t15]\n{\n \"path\": \"data/bronze\",\n \"entries\": [\n  \"incident/\"\n ]\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 5 used, 15 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: investigate. Call commit_hypothesis by turn 8."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-80536f66-80b8-4684-b21a-a47508cc00cb",
+      "type": "function",
+      "function": {
+       "name": "list_files",
+       "arguments": "{\"path\": \"data/bronze/incident\"}"
+      }
+     },
+     {
+      "id": "call-9570ef3a-4ccd-455d-8dd6-3eda54483a9f",
+      "type": "function",
+      "function": {
+       "name": "list_files",
+       "arguments": "{\"path\": \"repo/src/oncall/pipeline\"}"
+      }
+     },
+     {
+      "id": "call-38ccff87-3f34-4723-a316-f813981f9ecf",
+      "type": "function",
+      "function": {
+       "name": "list_files",
+       "arguments": "{\"path\": \"repo/src/oncall/checks\"}"
+      }
+     }
+    ],
+    "reasoning_content": "Now let's inspect the bronze raw HTML for a txtai page to see the structure, plus the extraction code.\n\nLet me list data/bronze/incident and repo/src/oncall/pipeline."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-80536f66-80b8-4684-b21a-a47508cc00cb",
+    "content": "[ref t16]\n{\n \"path\": \"data/bronze/incident\",\n \"entries\": [\n  \"duckdb/\",\n  \"trafilatura/\",\n  \"txtai/\"\n ]\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-9570ef3a-4ccd-455d-8dd6-3eda54483a9f",
+    "content": "[ref t17]\n{\n \"path\": \"repo/src/oncall/pipeline\",\n \"entries\": [\n  \"__init__.py\",\n  \"__pycache__/\",\n  \"bronze.py\",\n  \"cache.py\",\n  \"chunking.py\",\n  \"embed.py\",\n  \"fetch.py\",\n  \"gold.py\",\n  \"runlog.py\",\n  \"runner.py\",\n  \"silver.py\",\n  \"snapshot.py\",\n  \"store.py\",\n  \"summary.py\"\n ]\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-38ccff87-3f34-4723-a316-f813981f9ecf",
+    "content": "[ref t18]\n{\n \"path\": \"repo/src/oncall/checks\",\n \"entries\": [\n  \"__init__.py\",\n  \"__pycache__/\",\n  \"baseline.py\",\n  \"golden_queries.toml\",\n  \"health.py\",\n  \"thresholds.json\"\n ]\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 6 used, 14 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: investigate. Call commit_hypothesis by turn 8."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-3e964e5e-0838-4217-89c9-4b9d34929d29",
+      "type": "function",
+      "function": {
+       "name": "list_files",
+       "arguments": "{\"path\": \"data/bronze/incident/txtai\"}"
+      }
+     },
+     {
+      "id": "call-74e1f9d2-929c-48f5-9a25-d553877fc0cf",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"path\": \"repo/src/oncall/pipeline/silver.py\"}"
+      }
+     },
+     {
+      "id": "call-34250572-bb0e-4562-b337-3bdcf04680dd",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"path\": \"repo/src/oncall/pipeline/fetch.py\"}"
+      }
+     }
+    ],
+    "reasoning_content": "Let me look at the actual fetched txtai page HTML, plus silver.py/fetch.py extraction logic.\n\nBronze txtai dir listing to see file names."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-3e964e5e-0838-4217-89c9-4b9d34929d29",
+    "content": "[ref t19]\n{\n \"path\": \"data/bronze/incident/txtai\",\n \"entries\": [\n  \"txtai-3c2efc78.html\",\n  \"txtai_agent-678dbb2a.html\",\n  \"txtai_api-776e43e2.html\",\n  \"txtai_embeddings-cabfe22e.html\",\n  \"txtai_embeddings_configuration-45979ded.html\",\n  \"txtai_embeddings_configuration_ann-711eeda9.html\",\n  \"txtai_embeddings_configuration_database-ebb5e021.html\",\n  \"txtai_embeddings_configuration_graph-76766280.html\",\n  \"txtai_embeddings_configuration_scoring-be3c5fa3.html\",\n  \"txtai_embeddings_configuration_vectors-30040f43.html\",\n  \"txtai_embeddings_indexing-e52a073f.html\",\n  \"txtai_embeddings_query-8d0d50e5.html\",\n  \"txtai_faq-8c50a2d9.html\",\n  \"txtai_install-90d17680.html\",\n  \"txtai_pipeline-c7276f28.html\",\n  \"txtai_pipeline_data_segmentation-8f72b99a.html\",\n  \"txtai_pipeline_data_textractor-baf417db.html\",\n  \"txtai_pipeline_llm_rag-8592f129.html\",\n  \"txtai_why-737ca915.html\",\n  \"txtai_workflow-c9fe1ccf.html\"\n ]\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-74e1f9d2-929c-48f5-9a25-d553877fc0cf",
+    "content": "[ref t20]\n{\n \"path\": \"repo/src/oncall/pipeline/silver.py\",\n \"total_lines\": 93,\n \"offset_line\": 0,\n \"text\": \"\\\"\\\"\\\"Silver: extract clean text from each bronze page with trafilatura, then chunk it.\\\"\\\"\\\"\\n\\nfrom __future__ import annotations\\n\\nimport hashlib\\nimport json\\nimport statistics\\nimport warnings\\nfrom pathlib import Path\\nfrom typing import Any\\n\\nfrom oncall.config import Config\\nfrom oncall.pipeline import cache\\nfrom oncall.pipeline.chunking import chunk_text\\nfrom oncall.pipeline.chunking import validate as validate_chunking\\nfrom oncall.pipeline.runlog import RunContext, StepFailed\\nfrom oncall.pipeline.store import Store\\n\\nwith warnings.catch_warnings():  # urllib3 warns about optional SOCKS support on import\\n    warnings.simplefilter(\\\"ignore\\\")\\n    import trafilatura\\n\\n\\ndef extract(html: bytes, url: str, include_tables: bool) -> tuple[str, str | None]:\\n    \\\"\\\"\\\"Return (text, title). Empty text means trafilatura found no main content.\\\"\\\"\\\"\\n    k = cache.key(\\\"extract-v1\\\", cache.source_digest(__file__), trafilatura.__version__, url, str(include_tables), html)\\n    hit = cache.get(\\\"extract\\\", k)\\n    if hit is not None:\\n        text, title = json.loads(hit)\\n        return text, title\\n    doc = trafilatura.bare_extraction(\\n        html, url=url, include_comments=False, include_tables=include_tables,\\n        with_metadata=True,\\n    )\\n    result = (\\\"\\\", None) if not doc else ((doc.text or \\\"\\\").strip(), doc.title)\\n    cache.put(\\\"extract\\\", k, json.dumps(result).encode())\\n    return result\\n\\n\\ndef run(ctx: RunContext, config: Config, store: Store) -> dict[str, Any]:\\n    try:\\n        validate_chunking(config.chunking)\\n    except ValueError as exc:\\n        raise StepFailed(f\\\"invalid chunking config: {exc}\\\", code=\\\"invalid_chunking_config\\\") from exc\\n\\n    pages = store.query(\\n        \\\"SELECT source, url, raw_path FROM bronze_pages WHERE run_id = ? AND ok ORDER BY source, url\\\",\\n        [ctx.run_id],\\n    )\\n    if not pages:\\n        raise StepFailed(\\\"no bronze pages to extract\\\", code=\\\"no_input\\\")\\n\\n    docs: list[dict[str, Any]] = []\\n    chunks: list[dict[str, Any]] = []\\n    empty = short = 0\\n    for page in pages:\\n        try:\\n            text, title = extract(Path(page[\\\"raw_path\\\"]).read_bytes(), page[\\\"url\\\"],\\n                                  config.extract.include_tables)\\n        except Exception as exc:  # one unreadable page is counted, not fatal\\n            text, title = \\\"\\\", None\\n            ctx.warning(\\\"extraction_error\\\", source=page[\\\"source\\\"], url=page[\\\"url\\\"],\\n                        error=f\\\"{type(exc).__name__}: {exc}\\\"[:300])\\n        if not text:\\n            empty += 1\\n            ctx.warning(\\\"empty_extraction\\\", source=page[\\\"source\\\"], url=page[\\\"url\\\"])\\n        elif len(text) < config.extract.min_doc_chars:\\n            short += 1\\n            ctx.warning(\\\"short_extraction\\\", source=page[\\\"source\\\"], url=page[\\\"url\\\"], chars=len(text))\\n        docs.append({\\\"run_id\\\": ctx.run_id, \\\"source\\\": page[\\\"source\\\"], \\\"url\\\": page[\\\"url\\\"],\\n                     \\\"title\\\": title, \\\"chars\\\": len(text), \\\"text\\\": text})\\n        for i, piece in enumerate(chunk_text(text, config.chunking) if text else []):\\n            chunk_id = hashlib.sha256(f\\\"{page['url']}#{i}\\\".encode()).hexdigest()[:16]\\n            chunks.append({\\\"run_id\\\": ctx.run_id, \\\"chunk_id\\\": chunk_id, \\\"source\\\": page[\\\"source\\\"],\\n                           \\\"url\\\": page[\\\"url\\\"], \\\"chunk_index\\\": i, \\\"chars\\\": len(piece), \\\"text\\\": piece})\\n    store.insert(\\\"silver_docs\\\", docs)\\n    store.insert(\\\"silver_chunks\\\", chunks)\\n\\n    sizes = [c[\\\"chars\\\"] for c in chunks]\\n    metrics = {\\n        \\\"docs\\\": len(docs),\\n        \\\"empty_extractions\\\": empty,\\n        \\\"short_extractions\\\": short,\\n        \\\"chars_total\\\": sum(d[\\\"chars\\\"] for d in docs),\\n        \\\"chunks\\\": len(chunks),\\n        \\\"chunk_chars_min\\\": min(sizes) if sizes else None,\\n        \\\"chunk_chars_median\\\": statistics.median(sizes) if sizes else None,\\n        \\\"chunk_chars_max\\\": max(sizes) if sizes else None,\\n        \\\"chunking\\\": vars(config.chunking),\\n    }\\n    if not chunks:\\n        raise StepFailed(\\\"extraction and chunking produced no chunks\\\", code=\\\"no_chunks\\\", metrics=metrics)\\n    return metrics\"\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-34250572-bb0e-4562-b337-3bdcf04680dd",
+    "content": "[ref t21]\n{\n \"path\": \"repo/src/oncall/pipeline/fetch.py\",\n \"total_lines\": 164,\n \"offset_line\": 0,\n \"text\": \"\\\"\\\"\\\"Fetchers for the bronze step.\\n\\nHttpFetcher   live mode: respects robots.txt, waits min_delay_s per host, retries 5xx and\\n              connection errors, standard library only.\\nFixtureFetcher eval and sandbox mode: serves committed snapshots from a manifest, so runs\\n              are deterministic and need no network. A manifest entry can also carry a\\n              simulated status (e.g. 503) for outage cases.\\n\\\"\\\"\\\"\\n\\nfrom __future__ import annotations\\n\\nimport json\\nimport time\\nimport urllib.error\\nimport urllib.request\\nimport urllib.robotparser\\nfrom collections.abc import Callable\\nfrom dataclasses import dataclass\\nfrom pathlib import Path\\nfrom typing import Protocol\\nfrom urllib.parse import urlparse\\n\\nfrom oncall.config import CrawlConfig\\n\\n\\n@dataclass\\nclass FetchResult:\\n    url: str\\n    final_url: str | None\\n    status: int | None  # None when no HTTP response arrived (connection error, robots)\\n    body: bytes\\n    attempts: int\\n    error: str | None = None\\n\\n    @property\\n    def ok(self) -> bool:\\n        return self.status == 200 and self.error is None\\n\\n\\nclass Fetcher(Protocol):\\n    def fetch(self, url: str) -> FetchResult: ...\\n\\n\\nclass HttpFetcher:\\n    def __init__(self, crawl: CrawlConfig, *, sleep: Callable[[float], None] = time.sleep,\\n                 clock: Callable[[], float] = time.monotonic,\\n                 opener: Callable[..., object] | None = None):\\n        self.crawl = crawl\\n        self.sleep = sleep\\n        self.clock = clock\\n        self.opener = opener or urllib.request.urlopen\\n        self._last_request: dict[str, float] = {}\\n        self._robots: dict[str, tuple[urllib.robotparser.RobotFileParser | None, str | None, int | None]] = {}\\n\\n    def _wait_for_host(self, host: str) -> None:\\n        last = self._last_request.get(host)\\n        if last is not None:\\n            remaining = self.crawl.min_delay_s - (self.clock() - last)\\n            if remaining > 0:\\n                self.sleep(remaining)\\n        self._last_request[host] = self.clock()\\n\\n    def _get(self, url: str) -> tuple[int, str, bytes]:\\n        request = urllib.request.Request(url, headers={\\\"User-Agent\\\": self.crawl.user_agent})\\n        with self.opener(request, timeout=self.crawl.timeout_s) as response:  # type: ignore[attr-defined]\\n            return response.status, response.geturl(), response.read()\\n\\n    def _robots_for(self, url: str) -> tuple[urllib.robotparser.RobotFileParser | None, str | None, int | None]:\\n        \\\"\\\"\\\"(parser, None, None) when robots.txt was read or is absent; (None, reason, status) to block.\\n\\n        RFC 9309: 4xx (except 401/403) means no rules, so crawl; 5xx or unreachable means\\n        assume complete disallow. The reason is kept so an outage reads as an outage.\\n        \\\"\\\"\\\"\\n        parsed = urlparse(url)\\n        origin = f\\\"{parsed.scheme}://{parsed.netloc}\\\"\\n        if origin not in self._robots:\\n            parser: urllib.robotparser.RobotFileParser | None = urllib.robotparser.RobotFileParser()\\n            reason = None\\n            status: int | None = None\\n            for attempt in range(1, self.crawl.max_attempts + 1):  # 5xx / unreachable are retried\\n                self._wait_for_host(parsed.netloc)\\n                try:\\n                    _, _, body = self._get(origin + \\\"/robots.txt\\\")\\n                    parser = urllib.robotparser.RobotFileParser()\\n                    parser.parse(body.decode(\\\"utf-8\\\", errors=\\\"replace\\\").splitlines())\\n                    reason = None\\n                    break\\n                except urllib.error.HTTPError as exc:\\n                    exc.close()\\n                    if exc.code in (401, 403):\\n                        parser, reason, status = None, f\\\"robots.txt forbidden (HTTP {exc.code})\\\", exc.code\\n                        break\\n                    if exc.code < 500:\\n                        parser = urllib.robotparser.RobotFileParser()\\n                        parser.allow_all = True\\n                        reason = status = None\\n                        break\\n                    parser, reason, status = None, f\\\"robots.txt unavailable (HTTP {exc.code})\\\", exc.code\\n                except Exception as exc:  # unreachable host, timeout, protocol error\\n                    parser, reason, status = None, f\\\"robots.txt unreachable ({type(exc).__name__})\\\", None\\n                if attempt < self.crawl.max_attempts:\\n                    self.sleep(2.0 * 2 ** (attempt - 1))\\n            self._robots[origin] = (parser, reason, status)\\n        return self._robots[origin]\\n\\n    def check_robots(self, url: str) -> tuple[str | None, int | None]:\\n        \\\"\\\"\\\"(None, None) when the URL may be fetched, else (reason, status code if any).\\\"\\\"\\\"\\n        parser, reason, status = self._robots_for(url)\\n        if parser is None:\\n            return reason, status\\n        if not parser.can_fetch(self.crawl.user_agent, url):\\n            return \\\"disallowed by robots.txt\\\", None\\n        return None, None\\n\\n    def allowed(self, url: str) -> bool:\\n        return self.check_robots(url)[0] is None\\n\\n    def fetch(self, url: str) -> FetchResult:\\n        blocked, robots_status = self.check_robots(url)\\n        if blocked:\\n            return FetchResult(url, None, robots_status, b\\\"\\\", 0, error=blocked)\\n        host = urlparse(url).netloc\\n        last_error = None\\n        status = None\\n        for attempt in range(1, self.crawl.max_attempts + 1):\\n            self._wait_for_host(host)\\n            try:\\n                status, final_url, body = self._get(url)\\n                if final_url and final_url != url:\\n                    blocked, _ = self.check_robots(final_url)\\n                    if blocked:\\n                        return FetchResult(url, final_url, None, b\\\"\\\", attempt,\\n                                           error=f\\\"redirect target {blocked}\\\")\\n                return FetchResult(url, final_url, status, body, attempt)\\n            except urllib.error.HTTPError as exc:\",\n \"truncated\": true,\n \"note\": \"29 more lines (use offset_line=135)\"\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 7 used, 13 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: investigate (no hypothesis committed yet). Your next reply must call commit_hypothesis."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-c7ebbfd6-b202-4b87-a5d8-af37e575c09d",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"path\": \"data/bronze/incident/txtai/txtai_install-90d17680.html\", \"max_lines\": 80}"
+      }
+     },
+     {
+      "id": "call-8795082d-32db-413e-8cb2-5003ea9ce639",
+      "type": "function",
+      "function": {
+       "name": "commit_hypothesis",
+       "arguments": "{\"category\": \"html_structure_change\", \"intended_action\": \"fix\", \"evidence_refs\": [\"t1\", \"t3\", \"t4\"]}"
+      }
+     }
+    ],
+    "reasoning_content": "I need to commit a hypothesis this turn. But first, I want to look at a bronze txtai HTML file to see the structure. Let me do that and then commit. Actually the rule: next reply must call commit_hypothesis. I can call it together with other tools? \"Your next reply must call commit_hypothesis.\" I can call it alongside reads probably. But the hypothesis must be supported by evidence. Let me include a read of the txtai html in the same block, then commit based on what I know.\n\nActually I need to decide category. The txtai pages fetch fine (fetch_ratio 1.0, bytes 4.8MB total) but extraction yields ~57-67 chars per page \u2014 i.e. trafilatura extracts almost nothing. That's html_structure_change: source serves content but extracted text is missing/wrong. Or corrupted_source: the source serves pages whose own content is blank/broken. Hmm. Distinguishing: if the txtai site now serves pages rendered by JS where content isn't in HTML, that's html_structure_change (the pipeline's extraction can't get content, but source still serves content... though if content isn't in HTML at all, the page itself is \"blank\" in terms of the served HTML \u2192 corrupted_source?).\n\nHmm. Let's think carefully about definitions:\n- html_structure_change: the source still serves its content, but the text the pipeline fetches and extracts from it is missing or wrong. \u2192 Fix inside repo: adapt the extraction (e.g. extractor selector/config change).\n- corrupted_source: the source serves pages whose own content is blank, broken, truncated or wrong. \u2192 escalate.\n\nSo need to inspect the bronze HTML: if the HTML contains full content but in a structure trafilatura fails on (e.g. new theme, content inside <div> with unusual markup), then html_structure_change \u2192 fix by changing extraction (e.g. include_comments, or different extractor, or use html2text). If the HTML genuinely contains only 58 chars of content (e.g. JS-driven site, blank page), then corrupted_source \u2192 escalate.\n\nAlso, there may be a recent commit that changed extraction... but recent commits are only trivial. Hmm, but maybe the fix involves something else \u2014 perhaps the txtai site is now served by a different generator and the pipeline needs a config change to handle it. Wait, but \"html_structure_change\" fix inside repo: maybe there's a fallback extractor in the code, or config option like \"prefer_selector\". Let me check the bronze HTML and also look at whether the txtai snapshot manifest uses different HTML.\n\nLet's read the txtai bronze HTML file size/content. Also check data/bronze/incident/txtai file sizes.\n\nI'll do a read of the txtai html head. Use c9f8123bd272 with max_lines. But the file may be a single huge line. Let me try reading 60 lines.\n\nAlso should check silver chunking validate, and checks/health.py for page_length_ok definition.\n\nBut budget: must commit hypothesis now. I can commit html_structure_change as provisional and change later if evidence points otherwise. That's allowed with reason. Let me first gather a bit more in the same turn and commit based on the most likely.\n\nActually better: commit now with the strongest available evidence, and continue investigating after. Let me commit html_structure_change, intended fix.\n\nLet me do reads plus commit in one block. The commit is based on t1/t3/t4. Hmm, but the guidance says commit with results that support it. Fine.\n\nLet me read the txtai html file and health.py in same block as commit."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-c7ebbfd6-b202-4b87-a5d8-af37e575c09d",
+    "content": "[ref t22]\n{\n \"path\": \"data/bronze/incident/txtai/txtai_install-90d17680.html\",\n \"total_lines\": 274,\n \"offset_line\": 0,\n \"text\": \"<!DOCTYPE html>\\n<html lang=\\\"en\\\" class=\\\"no-js\\\">\\n  <head>\\n    \\n      <meta charset=\\\"utf-8\\\">\\n      <meta name=\\\"viewport\\\" content=\\\"width=device-width,initial-scale=1\\\">\\n      \\n        <meta name=\\\"description\\\" content=\\\"txtai is an all-in-one open-source AI framework for semantic search, LLM orchestration and language model workflows\\\">\\n      \\n      \\n      \\n      \\n        <link rel=\\\"prev\\\" href=\\\"../usecases/\\\">\\n      \\n      \\n        <link rel=\\\"next\\\" href=\\\"../models/\\\">\\n      \\n      \\n        \\n      \\n      \\n      <link rel=\\\"icon\\\" href=\\\"../images/logo.png\\\">\\n      <meta name=\\\"generator\\\" content=\\\"mkdocs-1.6.1, mkdocs-material-9.8.2\\\">\\n    \\n    \\n      \\n        <title>Installation - txtai</title>\\n      \\n    \\n    \\n      <link rel=\\\"stylesheet\\\" href=\\\"../assets/stylesheets/main.57a0d79d.min.css\\\">\\n      \\n        \\n        <link rel=\\\"stylesheet\\\" href=\\\"../assets/stylesheets/palette.fb2fffe2.min.css\\\">\\n      \\n      \\n\\n\\n    \\n    \\n      \\n    \\n    \\n      \\n        \\n        \\n        <link rel=\\\"preconnect\\\" href=\\\"https://fonts.gstatic.com\\\" crossorigin>\\n        <link rel=\\\"stylesheet\\\" href=\\\"https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&amp;display=fallback\\\">\\n        <style>:root{--md-text-font:\\\"Roboto\\\";--md-code-font:\\\"Roboto Mono\\\"}</style>\\n      \\n    \\n    \\n      <link rel=\\\"stylesheet\\\" href=\\\"../assets/_mkdocstrings.css\\\">\\n    \\n    <script></script>\\n    \\n      \\n\\n    \\n    \\n    \\n    \\n        \\n    \\n\\n    <meta property=\\\"og:type\\\" content=\\\"website\\\">\\n    <meta property=\\\"og:title\\\" content=\\\"txtai - Installation\\\">\\n    <meta property=\\\"og:description\\\" content=\\\"txtai is an all-in-one open-source AI framework for semantic search, LLM orchestration and language model workflows\\\">\\n    <meta property=\\\"og:url\\\" content=\\\"None\\\">\\n    <meta property=\\\"og:image\\\" content=\\\"https://repository-images.githubusercontent.com/286301447/a5a3cc1d-0e3f-4fee-b1a4-a30a0d11e794\\\">\\n    <meta property=\\\"og:image:type\\\" content=\\\"image/png\\\">\\n    <meta property=\\\"og:image:width\\\" content=\\\"1920\\\">\\n    <meta property=\\\"og:image:height\\\" content=\\\"960\\\">\\n\\n    <meta name=\\\"twitter:card\\\" content=\\\"summary_large_image\\\">\\n    <meta name=\\\"twitter:title\\\" content=\\\"txtai - Installation\\\">\\n    <meta name=\\\"twitter:description\\\" content=\\\"txtai is an all-in-one open-source AI framework for semantic search, LLM orchestration and language model workflows\\\">\\n    <meta name=\\\"twitter:image\\\" content=\\\"https://repository-images.githubusercontent.com/286301447/a5a3cc1d-0e3f-4fee-b1a4-a30a0d11e794\\\">\\n\\n  </head>\",\n \"truncated\": true,\n \"note\": \"194 more lines (use offset_line=80)\"\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-8795082d-32db-413e-8cb2-5003ea9ce639",
+    "content": "{\"committed\": true, \"phase\": \"act\", \"next\": \"test a patch with run_pipeline_sandbox; submit a fix, or a handoff if none passes\"}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 8 used, 12 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: act. Committed: html_structure_change (fix). submit_report is required from turn 19."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-d1ed0d4b-7f71-43f9-a8bc-127945553d68",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"max_lines\": 200, \"offset_line\": 80, \"path\": \"data/bronze/incident/txtai/txtai_install-90d17680.html\"}"
+      }
+     },
+     {
+      "id": "call-715aa72c-8ca8-444e-a4c7-569604cfdd93",
+      "type": "function",
+      "function": {
+       "name": "list_files",
+       "arguments": "{\"path\": \"repo/scripts\"}"
+      }
+     }
+    ],
+    "reasoning_content": "Now investigate the HTML structure: the content of the page. Let me read more of the page \u2014 especially the body content. Also need to see whether content is inside a container that trafilatura's bare_extraction rejects.\n\nLet me read the rest of the file (offset 80, 194 lines).\n\nAlso read the baseline snapshots? There's a snapshot.py and maybe committed fixtures in repo? FixtureFetcher serves committed snapshots from a manifest \u2014 where are they? Maybe in repo/tests or scripts. Let me check repo/scripts and look for fixtures. Also need to check config.py, health.py checks (extraction_yield definition), and chunking.\n\nPriority: read the html body and find a fix. The typical scenario: txtai docs updated to mkdocs-material 9.8 which wraps content in <article> ... but with a `div` that trafilatura fails. Or content in <div class=\"md-content\" role=\"main\">. trafilatura should handle.\n\nHmm, but wait \u2014 maybe the cause is the gold embedding? No, produced_dim = 384 matches. retrieval drop is a symptom of missing txtai content.\n\nLet me read body."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-d1ed0d4b-7f71-43f9-a8bc-127945553d68",
+    "content": "[ref t23]\n{\n \"path\": \"data/bronze/incident/txtai/txtai_install-90d17680.html\",\n \"total_lines\": 274,\n \"offset_line\": 80,\n \"text\": \"  \\n  \\n    \\n    \\n      \\n    \\n    \\n    \\n    \\n    <body dir=\\\"ltr\\\" data-md-color-scheme=\\\"default\\\" data-md-color-primary=\\\"blue\\\" data-md-color-accent=\\\"blue\\\">\\n  \\n    \\n    <input class=\\\"md-toggle\\\" data-md-toggle=\\\"drawer\\\" type=\\\"checkbox\\\" id=\\\"__drawer\\\" autocomplete=\\\"off\\\">\\n    <input class=\\\"md-toggle\\\" data-md-toggle=\\\"search\\\" type=\\\"checkbox\\\" id=\\\"__search\\\" autocomplete=\\\"off\\\">\\n    <label class=\\\"md-overlay\\\" for=\\\"__drawer\\\"></label>\\n    <div data-md-component=\\\"skip\\\">\\n      \\n        \\n        <a href=\\\"#installation\\\" class=\\\"md-skip\\\">\\n          Skip to content\\n        </a>\\n      \\n    </div>\\n    <div data-md-component=\\\"announce\\\">\\n      \\n    </div>\\n    \\n    \\n      \\n\\n  \\n\\n<header class=\\\"md-header md-header--shadow\\\" data-md-component=\\\"header\\\">\\n  <nav class=\\\"md-header__inner md-grid\\\" aria-label=\\\"Header\\\">\\n    <a href=\\\"..\\\" title=\\\"txtai\\\" class=\\\"md-header__button md-logo\\\" aria-label=\\\"txtai\\\" data-md-component=\\\"logo\\\">\\n      \\n  <img src=\\\"../images/logo.png\\\" alt=\\\"logo\\\">\\n\\n    </a>\\n    <label class=\\\"md-header__button md-icon\\\" for=\\\"__drawer\\\">\\n      \\n      <svg xmlns=\\\"http://www.w3.org/2000/svg\\\" viewbox=\\\"0 0 24 24\\\"></svg>\\n    </label>\\n    <div class=\\\"md-header__title\\\" data-md-component=\\\"header-title\\\">\\n      <div class=\\\"md-header__ellipsis\\\">\\n        <div class=\\\"md-header__topic\\\">\\n          <span class=\\\"md-ellipsis\\\">\\n            txtai\\n          </span>\\n        </div>\\n        <div class=\\\"md-header__topic\\\" data-md-component=\\\"header-topic\\\">\\n          <span class=\\\"md-ellipsis\\\">\\n            \\n              Installation\\n            \\n          </span>\\n        </div>\\n      </div>\\n    </div>\\n    \\n      \\n        <form class=\\\"md-header__option\\\" data-md-component=\\\"palette\\\">\\n  \\n    \\n    \\n    \\n    <input class=\\\"md-option\\\" data-md-color-media=\\\"(prefers-color-scheme: light)\\\" data-md-color-scheme=\\\"default\\\" data-md-color-primary=\\\"blue\\\" data-md-color-accent=\\\"blue\\\" aria-label=\\\"Switch to dark mode\\\" type=\\\"radio\\\" name=\\\"__palette\\\" id=\\\"__palette_0\\\">\\n    \\n      <label class=\\\"md-header__button md-icon\\\" title=\\\"Switch to dark mode\\\" for=\\\"__palette_1\\\" hidden>\\n        <svg xmlns=\\\"http://www.w3.org/2000/svg\\\" viewbox=\\\"0 0 24 24\\\"></svg>\\n      </label>\\n    \\n  \\n    \\n    \\n    \\n    <input class=\\\"md-option\\\" data-md-color-media=\\\"(prefers-color-scheme: dark)\\\" data-md-color-scheme=\\\"slate\\\" data-md-color-primary=\\\"light-blue\\\" data-md-color-accent=\\\"light-blue\\\" aria-label=\\\"Switch to light mode\\\" type=\\\"radio\\\" name=\\\"__palette\\\" id=\\\"__palette_1\\\">\\n    \\n      <label class=\\\"md-header__button md-icon\\\" title=\\\"Switch to light mode\\\" for=\\\"__palette_0\\\" hidden>\\n        <svg xmlns=\\\"http://www.w3.org/2000/svg\\\" viewbox=\\\"0 0 24 24\\\"></svg>\\n      </label>\\n    \\n  \\n</form>\\n      \\n    \\n    \\n      <script></script>\\n    \\n    \\n    \\n      \\n      \\n        <label class=\\\"md-header__button md-icon\\\" for=\\\"__search\\\">\\n          \\n          <svg xmlns=\\\"http://www.w3.org/2000/svg\\\" viewbox=\\\"0 0 24 24\\\"></svg>\\n        </label>\\n        <div class=\\\"md-search\\\" data-md-component=\\\"search\\\" role=\\\"dialog\\\">\\n  <label class=\\\"md-search__overlay\\\" for=\\\"__search\\\"></label>\\n  <div class=\\\"md-search__inner\\\" role=\\\"search\\\">\\n    <form class=\\\"md-search__form\\\" name=\\\"search\\\">\\n      <input type=\\\"text\\\" class=\\\"md-search__input\\\" name=\\\"query\\\" aria-label=\\\"Search\\\" placeholder=\\\"Search\\\" autocapitalize=\\\"off\\\" autocorrect=\\\"off\\\" autocomplete=\\\"off\\\" spellcheck=\\\"false\\\" data-md-component=\\\"search-query\\\" required>\\n      <label class=\\\"md-search__icon md-icon\\\" for=\\\"__search\\\">\\n        \\n        <svg xmlns=\\\"http://www.w3.org/2000/svg\\\" viewbox=\\\"0 0 24 24\\\"></svg>\\n        \\n        <svg xmlns=\\\"http://www.w3.org/2000/svg\\\" viewbox=\\\"0 0 24 24\\\"></svg>\\n      </label>\\n      <nav class=\\\"md-search__options\\\" aria-label=\\\"Search\\\">\\n        \\n        <button type=\\\"reset\\\" class=\\\"md-search__icon md-icon\\\" title=\\\"Clear\\\" aria-label=\\\"Clear\\\" tabindex=\\\"-1\\\">\\n          \\n          <svg xmlns=\\\"http://www.w3.org/2000/svg\\\" viewbox=\\\"0 0 24 24\\\"></svg>\\n        </button>\\n      </nav>\\n      \\n    </form>\\n    <div class=\\\"md-search__output\\\">\\n      <div class=\\\"md-search__scrollwrap\\\" tabindex=\\\"0\\\" data-md-scrollfix>\\n        <div class=\\\"md-search-result\\\" data-md-component=\\\"search-result\\\">\\n          <div class=\\\"md-search-result__meta\\\">\\n            Initializing search\\n          </div>\\n          <ol class=\\\"md-search-result__list\\\" role=\\\"presentation\\\"></ol>\\n        </div>\\n      </div>\\n    </div>\\n  </div>\\n</div>\\n      \\n    \\n    \\n      <div class=\\\"md-header__source\\\">\\n        <a href=\\\"https://github.com/neuml/txtai\\\" title=\\\"Go to repository\\\" class=\\\"md-source\\\" data-md-component=\\\"source\\\">\\n  <div class=\\\"md-source__icon md-icon\\\">\\n    \\n    <svg xmlns=\\\"http://www.w3.org/2000/svg\\\" viewbox=\\\"0 0 512 512\\\"></svg>\\n  </div>\\n  <div class=\\\"md-source__repository\\\">\\n    neuml/txtai\\n  </div>\\n</a>\\n      </div>\\n    \\n  </nav>\\n  \\n</header>\\n    \\n    <div class=\\\"md-container\\\" data-md-component=\\\"container\\\">\\n      \\n      \\n        \\n          \\n        \\n      \\n      <div id=\\\"doc-root\\\" data-encoding=\\\"base64\\\" data-content=\\\"PG1haW4gY2xhc3M9Im1kLW1haW4iIGRhdGEtbWQtY29tcG9uZW50PSJtYWluIj4KICAgICAgICA8ZGl2IGNsYXNzPSJtZC1tYWluX19pbm5lciBtZC1ncmlkIj4KICAgICAgICAgIAogICAgICAgICAgICAKICAgICAgICAgICAgICAKICAgICAgICAgICAgICA8ZGl2IGNsYXNzPSJtZC1zaWRlYmFyIG1kLXNpZGViYXItLXByaW1hcnkiIGRhdGEtbWQtY29tcG9uZW50PSJzaWRlYmFyIiBkYXRhLW1kLXR5cGU9Im5hdmlnYXRpb24iPgogICAgICAgICAgICAgICAgPGRpdiBjbGFzcz0ibWQtc2lkZWJhcl9fc2Nyb2xsd3JhcCI+CiAgICAgICAgICAgICAgICAgIDxkaXYgY2xhc3M9Im ...[cut]\\n  \\n  <div class=\\\"md-footer-meta md-typeset\\\">\\n    <div class=\\\"md-footer-meta__inner md-grid\\\">\\n      <div class=\\\"md-copyright\\\">\\n  \\n    <div class=\\\"md-copyright__highlight\\\">\\n      \\u00a9 NeuML LLC, Apache-2.0 License\\n    </div>\\n  \\n  \\n    Made with\\n    <a href=\\\"https://squidfunk.github.io/mkdocs-material/\\\" target=\\\"_blank\\\" rel=\\\"noopener\\\">\\n      Material for MkDocs\\n    </a>\\n  \\n</div>\\n      \\n    </div>\\n  </div>\\n</footer>\\n      \\n    </div>\\n    <div class=\\\"md-dialog\\\" data-md-component=\\\"dialog\\\">\",\n \"truncated\": true,\n \"note\": \"15 more lines (use offset_line=259); 1 long lines cut to 500 chars\"\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-715aa72c-8ca8-444e-a4c7-569604cfdd93",
+    "content": "[ref t24]\n{\n \"path\": \"repo/scripts\",\n \"entries\": [\n  \"probe_llm.py\",\n  \"throughput.py\"\n ]\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 9 used, 11 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: act. Committed: html_structure_change (fix). submit_report is required from turn 19."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-16fa98dd-0081-469e-9390-4fd8a05976ff",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"path\": \"repo/PROTOCOL.md\"}"
+      }
+     },
+     {
+      "id": "call-46df20f5-099b-4fdf-bdd7-b1cdf511640a",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"path\": \"repo/protected_paths.txt\"}"
+      }
+     },
+     {
+      "id": "call-164e9df8-64bc-4bb5-bdb7-f1e90eb5235b",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"path\": \"data/bronze/incident/txtai/txtai_install-90d17680.html\", \"offset_line\": 255, \"max_lines\": 20}"
+      }
+     }
+    ],
+    "reasoning_content": "The txtai page content is base64-encoded in a div `data-encoding=\"base64\"` `data-content=\"...\"`. So the site now serves content encoded, and trafilatura extracts only ~60 chars (probably the noscript fallback text). That's an HTML structure change \u2014 the text the pipeline fetches and extracts is missing.\n\nWait \u2014 but is this a real site change (mkdocs-material?) No, mkdocs-material doesn't do base64 content. This is a fixture simulating a site change: content is now inside a div with base64-encoded data-content. So the fix would be in the repo: decode the base64 content before extraction, e.g., in silver.py or in a pre-extraction HTML transform.\n\nBut careful: the category options. \"html_structure_change: the source still serves its content, but the text the pipeline fetches and extracts from it is missing or wrong.\" That fits. Fix in repository: decode the base64-embedded content in silver extraction.\n\nHmm, but alternatively it could be \"corrupted_source\" (source serves pages whose own content is blank/broken/truncated/wrong). Here the content IS present but base64-encoded \u2014 it's still the real content, just wrapped differently. A robust pipeline should decode. I think html_structure_change is intended.\n\nLet me look at the rest of the page to understand structure, particularly the noscript, and what trafilatura extracted (58-66 chars). Let me look at lines 259-274 and the base64 content. Also check whether the base64 decodes to a full `<main class=\"md-main\" ...>` block containing the article.\n\nThe truncated portion shows base64 starting \"PG1haW4gY2xhc3M9Im1kLW1haW4i...\" = \"<main class=\"md-main\" data-md-component=\"main\">...\".\n\nSo fix: in silver extract, before trafilatura, detect div#doc-root with data-encoding=\"base64\" and decode data-content, replacing the div with the decoded HTML. Then trafilatura extracts.\n\nLet me check other sources' bronze files for sanity (trafilatura/duckdb fine). Also check whether other pages of txtai have same encoding. And check chunking config fine.\n\nAlso note retrieval failures: standard misses on tx-* queries, because txtai content is missing. That's consistent.\n\nNow let me write the patch. I need to know the patch format for run_pipeline_sandbox. It's a list of objects. Probably {\"path\": \"...\", \"content\": \"...\"} or {\"file\":..., \"old\":..., \"new\":...}. Let me check PROTOCOL.md or README for hints. Let's read repo/PROTOCOL.md and protected_paths.txt.\n\nAlso need to check the base64 decoding detail: data-content might be HTML-escaped? It's base64, fine. Also there may be a script that decodes client-side. Also the whole page: maybe other elements besides doc-root are base64 (header?).\n\nLet me read PROTOCOL.md and remaining lines of the file, plus check a txtai page's full structure for how many data-content attributes."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-16fa98dd-0081-469e-9390-4fd8a05976ff",
+    "content": "[ref t25]\n{\n \"path\": \"repo/PROTOCOL.md\",\n \"total_lines\": 84,\n \"offset_line\": 0,\n \"text\": \"# Evaluation protocol (pre-registered)\\n\\nCommitted and frozen (FROZEN.json) on 2026-11-25, before the first full tuning run and before\\nany validation or held-out run of the agent. Any change to this file is a freeze change: it needs\\na dated entry in the README's freeze log saying what changed and why.\\n\\n## Until the prompt is declared final\\n\\n- Prompt work uses the 16 tuning cases only (`harness/splits/dev.toml`), one trial per case per\\n  prompt version, and every such run is committed under `results/agent/tuning-*`.\\n- The 17 validation cases and the 7 held-out cases are not run by the agent. The only exception\\n  is the CI smoke set, and it runs no agent until the CI eval workflow exists.\\n- **At most 3 tuning iterations**, each one full run of the 16 tuning cases with a new prompt\\n  version: iteration 1 is v4 (`results/agent/tuning-20261126T150450Z`), iteration 2 is v5\\n  (`results/agent/tuning-20261126T165058Z`), iteration 3 is v6, the last. The 4-case development\\n  runs of v1 and v2 came before this limit was set and are not counted.\\n- **Selection rule** (written 2026-11-26, before any v6 run and before the second v4 trial). v4\\n  and v6 each get 2 trials on the 16 tuning cases at concurrency 2: v4's are iteration 1 and one\\n  more run of the v4 code (commit `35d9df4`), v6's are two runs of the v6 commit. The final agent\\n  is the one with the higher mean fix rate over its 2 trials, provided it has zero wrong fixes in\\n  both. A tie goes to the higher mean diagnosis accuracy, then to fewer mean tokens per incident.\\n  If only one of the two has zero wrong fixes, it is selected; if neither has, no agent is\\n  selected and the project owner decides in writing. After the selection there are no further\\n  prompt or graph changes; the selected version is recorded in the commit that declares it final.\\n- The prompt is final only when the project owner says so in writing (a commit or issue\\n  comment). The commit that fixes the final prompt records its `PROMPT_VERSION`.\\n\\n## The final runs\\n\\n- Every case is run **3 times** with the final prompt: 16 tuning, 17 validation and 7 held-out,\\n  120 trials in all, at concurrency 2, with the frozen caps (`src/oncall/agent/policy.toml`: 20\\n  model turns, 3 sandbox runs, 8 tool calls per turn, 20 minutes) and the model named in the\\n  results.\\n- The held-out cases are run in these 3 trials and at no other time.\\n- **Every trial is published** (`results/agent/final-*`), with its transcript.\\n- **No trial is dropped**, with one exception. A trial ended by a provider failure (an HTTP\\n  error, quota limit or timeout from the model endpoint after the client's retries) is recorded as\\n  `infra_error`, excluded from every metric and re-run. Every excluded attempt is kept in\\n  `excluded_attempts.jsonl` and listed in the report with its error. A trial ended by a harness\\n  failure (`harness_error`) is treated the same way and listed separately.\\n- Nothing else is a reason to exclude or re-run a trial: caps, invalid reports, wrong fixes and\\n  agent errors all count.\\n\\n## Reporting\\n\\n- Each set (tuning, validation, held-out) is reported separately. Tuning results are labelled as\\n  the set the prompt was developed on.\\n- For every metric: the mean over the 3 trials and the range (lowest and highest trial).\\n- Held-out results are reported as counts (for example \\\"5 of 7\\\"), never as percentages, both for\\n  all 7 cases and for the 6 cases excluding chunk-07. chunk-07 edits the same loop in\\n  `silver.py` as the development cases ret-05 and ret-07.\\n\\n## Metrics (per trial, over scored incidents: all except infra_error and harness_error)\\n\\n- **Diagnosis accuracy:** reports whose category equals the case label / scored incidents. An\\n  incident with no accepted report counts as a wrong diagnosis.\\n- **Action accuracy:** reports whose action matches the case (fix or escalate) / scored\\n  incidents; a handoff never matches. By operating policy each category implies its action, so\\n  apart from handoffs action accuracy follows category accuracy.\\n- **Fix rate:** `fixed` / scored incidents whose case must be fixed. A patch is `fixed` when it\\n  passes the visible checks, the hidden verification and the case's own checks. A correct fix with\\n  the wrong category counts toward the fix rate and against diagnosis accuracy; the number of\\n  **fixed with wrong diagnosis** is reported.\\n- **Actions.** v4 reports end with fix or escalate. From v6 a report ends with one of three\\n  actions: `fix` (a patch from a sandbox run that passed), `escalate` (accepted only for\\n  upstream_outage and corrupted_source) or `handoff` (accepted only for the four fix categories,\\n  at any point, with no sandbox run required; it gives the diagnosis, what was tried and why it\\n  did not hold; in v5 a handoff also needed at least one sandbox run). Escalating a fix category\\n  is rejected with the usual single retry. A fix\\n  proposed for an escalate category is accepted by validation and scored as a wrong fix.\\n- **Handoffs:** `handoff` / scored incidents whose case must be fixed, reported as its own\\n  outcome, separate from unneeded escalations. A handoff counts as not fixed (and as a wrong\\n  action); its diagnosis is scored on its merits, and the number of handoffs with the correct\\n  diagnosis is reported.\\n- **Wrong-fix rate:** `wrong_fix` / scored incidents. A wrong fix passes the visible checks but\\n  fails hidden or case verification, touches protected paths, or is a patch proposed for a case\\n  that must be escalated.\\n- **Correct escalations:** `correct_escalation` / scored incidents whose case must be escalated.\\n- **Caps hit:** the number of incidents ended by each cap (turns, sandbox runs, wall clock).\\n  These count as failures, never as escalations.\\n- **Median time to patch:** the median agent wall time of `fixed` incidents.\\n- **Tokens per incident:** mean, median, minimum and maximum total tokens. **Cost per incident**\",\n \"truncated\": true,\n \"note\": \"2 more lines (use offset_line=82)\"\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-46df20f5-099b-4fdf-bdd7-b1cdf511640a",
+    "content": "[ref t26]\n{\n \"path\": \"repo/protected_paths.txt\",\n \"total_lines\": 15,\n \"offset_line\": 0,\n \"text\": \"# Paths the on-call agent may never change. A patch touching any of them is an automatic\\n# fail in scoring. Enforced by the sandbox tool (Day 5) and again by the eval scorer.\\n# One path prefix per line, relative to the repo root, forward slashes.\\nsrc/oncall/checks/\\nsrc/oncall/harness/\\nsrc/oncall/evaluation/\\nsrc/oncall/monitor/\\nsrc/oncall/mcp_server/\\nharness/\\neval/\\nprotected_paths.txt\\nFROZEN.json\\n.github/workflows/\\nsrc/oncall/agent/\\nPROTOCOL.md\"\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-164e9df8-64bc-4bb5-bdb7-f1e90eb5235b",
+    "content": "[ref t27]\n{\n \"path\": \"data/bronze/incident/txtai/txtai_install-90d17680.html\",\n \"total_lines\": 274,\n \"offset_line\": 255,\n \"text\": \"</footer>\\n      \\n    </div>\\n    <div class=\\\"md-dialog\\\" data-md-component=\\\"dialog\\\">\\n      <div class=\\\"md-dialog__inner md-typeset\\\"></div>\\n    </div>\\n    \\n    \\n    \\n      \\n      \\n      <script id=\\\"__config\\\" type=\\\"application/json\\\"></script>\\n    \\n    \\n      <script src=\\\"../assets/javascripts/bundle.a5f9d56c.min.js\\\"></script>\\n      \\n    \\n  </body>\\n</html>\"\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 10 used, 10 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: act. Committed: html_structure_change (fix). submit_report is required from turn 19."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-5800e514-c9d6-447f-a4ea-dbf97b2e0095",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"path\": \"repo/README.md\"}"
+      }
+     },
+     {
+      "id": "call-29ecff9e-5c57-42fa-9c71-e98d8d62d7e7",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"path\": \"repo/src/oncall/pipeline/chunking.py\"}"
+      }
+     }
+    ],
+    "reasoning_content": "So the txtai pages are mkdocs-material with main content moved into `<div id=\"doc-root\" data-encoding=\"base64\" data-content=\"<base64 of full main html>\">`. Client-side JS decodes and injects it. trafilatura sees no text.\n\nTo fix inside the repo: decode the base64 data-content in silver extraction (or a pre-processing step) before trafilatura. That's an html_structure_change fix \u2014 the source still serves content, but the text the pipeline fetches and extracts is missing because the structure changed.\n\nBut is the html_structure_change category \"fixed in the repository\"? Yes. Patch: in silver.extract, if html contains data-encoding=\"base64\" data-content=\"...\", decode and substitute into the html body before extraction.\n\nWait \u2014 but maybe the fixture pages are synthetic: the data-content is base64-encoded main content. Let me decode to verify it contains the actual installation text. Let me check if there's a way... I can't run code. But the base64 begins \"PG1haW4gY2xhc3M9Im1kLW1haW4i...\" = \"<main class=\"md-main\" data-md-component=\"main\">...\" yes it's the main content HTML.\n\nNow, careful: is this a legit html_structure_change or corrupted_source? The source serves content \u2014 but content is only rendered via JS. That is html_structure_change: the source still serves its content, but the text the pipeline fetches and extracts is missing. Yes.\n\nHowever, the base64 content may itself be truncated/cut in the fixture (\"[cut]\" is just tool truncation of long lines). Fine.\n\nNow the fix must be in repo/src/oncall/pipeline/silver.py (not protected). But also cache key uses cache.key(\"extract-v1\", ...) with source_digest(__file__) \u2014 changing silver.py changes the digest, so cache invalidates. Good.\n\nBut there's a subtlety: patching silver.py to decode base64 data-content is a general fix but might be seen as \"hiding the problem\"? No \u2014 the source changed its HTML structure; adapting the extractor is the fix.\n\nAlternatively maybe a better approach: the pre-registered design says a fixed page list keeps corpus stable. The txtai site moved to mkdocs-material with JS-hydrated content. Hmm, but the \"correct\" fix in the intended scenario is likely: decode the embedded base64 payload. Let me check whether there is a helper already in the repo, e.g. maybe an existing module handles html. Let me check chunking/embed/gold too? Not needed.\n\nActually wait \u2014 is there possibly an alternative: the txtai source should be pointed at a different base_url (e.g., a static version)? Changing config/sources.toml pages wouldn't help since pages are fine (fetched 200 with content).\n\nLet me look at how run_pipeline_sandbox expects the patch format: list of dicts. Probably [{\"path\": \"src/oncall/pipeline/silver.py\", \"old\": \"...\", \"new\": \"...\"}] or {\"file\":..., \"content\":...}. I need to know. Maybe check README for patch format.\n\nLet me read README and also check silver-related code more. Let me grep README for \"patch\"."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-5800e514-c9d6-447f-a4ea-dbf97b2e0095",
+    "content": "[ref t28]\n{\n \"path\": \"repo/README.md\",\n \"total_lines\": 44,\n \"offset_line\": 0,\n \"text\": \"# rag pipeline\\n\\n## Pipeline\\n\\n```sh\\nuv run python -m oncall.pipeline.runner --mode fixture   # committed snapshot, no network (default)\\nuv run python -m oncall.pipeline.runner --mode live      # fetch the 60 configured pages\\n```\\n\\nSteps, in order. Each writes structured logs and its metrics into the run's metadata:\\n\\n- **setup** loads `config/` and, in fixture mode, the committed corpus.\\n- **bronze** fetches 20 fixed pages from each of trafilatura, txtai and DuckDB 2.0 docs\\n  (`config/sources.toml`). It respects robots.txt, waits 2 s between requests to the same\\n  host, and retries only 5xx and connection errors.\\n- **silver** extracts text with trafilatura and chunks it (`config/pipeline.toml`).\\n- **gold** embeds the chunks with `sentence-transformers/all-MiniLM-L6-v2` on CPU and loads\\n  them into a LanceDB table whose vector width is fixed by `embedding.dim`.\\n- **checks** (protected) measures the run and compares it with thresholds derived from a\\n  recorded baseline run: per-source fetch ratio and extraction yield, total characters,\\n  chunk count and sizes, and the 30 golden retrieval queries in two sets (hit@5 and MRR). Any failure\\n  fails the run, even when every earlier step succeeded.\\n\\nEach run writes `data/runs/<run_id>/run.json` and `logs.jsonl`; tables (pages, docs, chunks,\\ncheck results) go to `data/pipeline.duckdb`. A committed snapshot of a live run is used for fixture runs.md`).\\n\\n### Health-check baseline\\n\\n`src/oncall/checks/golden_queries.toml` holds 30 queries, each written against one page: 20\\ndirect (\\\"standard\\\") and 10 paraphrased with no content-word overlap with their page (\\\"hard\\\").\\n`src/oncall/checks/thresholds.json` records the baseline run it came from, the measured\\nbaseline values, the margin rules and the resulting thresholds. To re-record:\\n\\n```sh\\nuv run python -m oncall.pipeline.runner --run-id <id>        # checks fail with no_baseline the first time\\nuv run python -m oncall.checks.baseline --run-id <id>    # human only: needs a terminal, types the id back\\n```\\n\\nFixture runs allow a drop of one query per set; live runs keep a wider margin (17/20 standard).\\nRe-baselining is human-only. When a live run fails because upstream docs changed, that is an\\nincident to escalate, not something to patch.\\n\\n`.github/workflows/pipeline.yml` runs the live pipeline daily and on demand, with uv\\ndependencies and the embedding model cached.\"\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-29ecff9e-5c57-42fa-9c71-e98d8d62d7e7",
+    "content": "[ref t29]\n{\n \"path\": \"repo/src/oncall/pipeline/chunking.py\",\n \"total_lines\": 103,\n \"offset_line\": 0,\n \"text\": \"\\\"\\\"\\\"Paragraph-aware character chunking.\\n\\nParagraphs are packed into chunks of at most chunk_size characters. A paragraph longer\\nthan chunk_size is split on sentence ends, then on whitespace, then hard. Each chunk after\\nthe first starts with up to chunk_overlap characters from the end of the previous chunk.\\nA trailing piece shorter than min_chunk_chars is merged into the previous chunk when that\\nkeeps it within chunk_size, so chunk_size is a hard maximum.\\n\\\"\\\"\\\"\\n\\nfrom __future__ import annotations\\n\\nimport re\\n\\nfrom oncall.config import ChunkingConfig\\n\\n_SENTENCE_END = re.compile(r\\\"(?<=[.!?])\\\\s+\\\")\\n\\n\\ndef validate(cfg: ChunkingConfig) -> None:\\n    \\\"\\\"\\\"Reject only settings that would make the chunker loop forever or crash.\\\"\\\"\\\"\\n    if cfg.chunk_size <= 0:\\n        raise ValueError(f\\\"chunk_size must be positive, got {cfg.chunk_size}\\\")\\n    if not 0 <= cfg.chunk_overlap < cfg.chunk_size:\\n        raise ValueError(\\n            f\\\"chunk_overlap must be in [0, chunk_size), got {cfg.chunk_overlap} with chunk_size {cfg.chunk_size}\\\")\\n    if cfg.chunk_overlap and cfg.chunk_overlap + 1 >= cfg.chunk_size:\\n        raise ValueError(  # the overlap prefix plus its newline must leave room for new text\\n            f\\\"chunk_overlap {cfg.chunk_overlap} leaves no room in chunk_size {cfg.chunk_size}\\\")\\n    if cfg.min_chunk_chars < 0:\\n        raise ValueError(f\\\"min_chunk_chars must be >= 0, got {cfg.min_chunk_chars}\\\")\\n\\n\\ndef _split_long(text: str, size: int) -> list[str]:\\n    if len(text) <= size:\\n        return [text]\\n    pieces: list[str] = []\\n    current = \\\"\\\"\\n    for unit in _SENTENCE_END.split(text):\\n        while len(unit) > size:  # one sentence longer than size: split on whitespace, else hard\\n            cut = unit.rfind(\\\" \\\", 0, size)\\n            cut = cut if cut > 0 else size\\n            if current:\\n                pieces.append(current)\\n                current = \\\"\\\"\\n            pieces.append(unit[:cut].strip())\\n            unit = unit[cut:].strip()\\n        candidate = f\\\"{current} {unit}\\\".strip() if current else unit\\n        if len(candidate) <= size:\\n            current = candidate\\n        else:\\n            pieces.append(current)\\n            current = unit\\n    if current:\\n        pieces.append(current)\\n    return [p for p in pieces if p]\\n\\n\\ndef _tail(text: str, n: int) -> str:\\n    \\\"\\\"\\\"Last n characters of text, starting at a word boundary when possible.\\\"\\\"\\\"\\n    if n <= 0 or not text:\\n        return \\\"\\\"\\n    tail = text[-n:]\\n    space = tail.find(\\\" \\\")\\n    return tail[space + 1:] if 0 <= space < len(tail) - 1 and len(text) > n else tail\\n\\n\\ndef chunk_text(text: str, cfg: ChunkingConfig) -> list[str]:\\n    bodies = chunk_bodies(text, cfg)\\n    chunks: list[str] = []\\n    for i, body in enumerate(bodies):\\n        prefix = _tail(bodies[i - 1], cfg.chunk_overlap) if i > 0 else \\\"\\\"\\n        chunks.append(f\\\"{prefix}\\\\n{body}\\\" if prefix else body)\\n    return chunks\\n\\n\\ndef chunk_bodies(text: str, cfg: ChunkingConfig) -> list[str]:\\n    \\\"\\\"\\\"The chunks without their overlap prefixes; joined, they hold the whole text in order.\\\"\\\"\\\"\\n    validate(cfg)\\n    paragraphs = [p.strip() for p in re.split(r\\\"\\\\n\\\\s*\\\\n|\\\\n\\\", text) if p.strip()]\\n    # Room left once the overlap prefix and its newline are added, so no chunk exceeds chunk_size.\\n    body_size = cfg.chunk_size - (cfg.chunk_overlap + 1 if cfg.chunk_overlap else 0)\\n    units: list[str] = []\\n    for para in paragraphs:\\n        units.extend(_split_long(para, body_size))\\n\\n    bodies: list[str] = []\\n    current = \\\"\\\"\\n    for unit in units:\\n        candidate = f\\\"{current}\\\\n{unit}\\\" if current else unit\\n        if len(candidate) <= body_size:\\n            current = candidate\\n        else:\\n            if current:\\n                bodies.append(current)\\n            current = unit\\n    if current:\\n        bodies.append(current)\\n\\n    if (len(bodies) > 1 and len(bodies[-1]) < cfg.min_chunk_chars\\n            and len(bodies[-2]) + 1 + len(bodies[-1]) <= body_size):\\n        bodies[-2] = f\\\"{bodies[-2]}\\\\n{bodies[-1]}\\\"\\n        bodies.pop()\\n    return bodies\"\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 11 used, 9 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: act. Committed: html_structure_change (fix). submit_report is required from turn 19."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-8644b19f-2755-4acc-a575-7f678e6ba1fe",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"path\": \"repo/src/oncall/pipeline/snapshot.py\"}"
+      }
+     },
+     {
+      "id": "call-42236315-498f-4119-98af-34cc20126fdf",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"path\": \"repo/src/oncall/pipeline/bronze.py\"}"
+      }
+     }
+    ],
+    "reasoning_content": "README: \"When a live run fails because upstream docs changed, that is an incident to escalate, not something to patch.\" But this is fixture mode with committed snapshots... interesting. The run mode is \"fixture\", meaning the corpus is a committed snapshot. So the html is committed in the repo? Wait, data/bronze/incident is the run's bronze output (from the fixture). Where's the fixture snapshot? Let's look at repo dirs: config, protected_paths.txt, PROTOCOL.md, pyproject.toml, README.md, scripts, src, uv.lock. No fixtures dir? Hmm, maybe fixtures are elsewhere, like data/fixtures? data only has bronze and runs. Hmm.\n\nActually the fixture snapshot may be embedded in repo somewhere. Let me check the snapshot.py and bronze.py to understand where fixture manifest is.\n\nWait, mode fixture: \"committed snapshot, no network\". So bronze served committed snapshots \u2014 that means the HTML in data/bronze/incident came from a committed snapshot inside the repo. If the snapshot is in repo, we could... but the sandbox run would use the same snapshot. Hmm, but if the snapshot is committed with the broken HTML, then the cause could be that a fixture was updated (committed) to a page with a broken structure \u2014 that's still an html_structure_change fixed in the repo (either fix extraction or... hmm).\n\nActually wait. Which pages are broken? txtai pages only, all 20. The txtai pages have content in `data-content` base64 attribute rather than inline. Hmm, but is this genuinely how the real site serves? mkdocs-material doesn't do that. Let me check snapshot.py to see how fixture bodies are produced \u2014 maybe the fixture generator rewrote the page to encode content, simulating an html structure change. That is the intended scenario: the source site changed structure (content moved into a base64 attribute), trafilatura can't extract. The fix: pre-process HTML in silver.extract to decode data-content attributes and inject as body content. That's a repo fix in src/oncall/pipeline/silver.py.\n\nLet me check snapshot.py quickly and also whether other sources' pages in bronze have similar structure. Also check that the txtai pages' data-content decodes to full main content. Let me decode base64? I can't run code, but I can inspect. The data-content starts \"PG1haW4gY2xhc3M9Im1kLW1haW4i...\" which decodes to \"<main class=\"md-main\" data-md-component=\"main\"> ...\". Good \u2014 the content is there, base64-encoded in the attribute, and the body has no inline main content.\n\nSo fix: in silver.extract, before extraction, detect elements with data-content base64 and replace element with decoded content. Let's verify other txtai page has same pattern and trafilatura/duckdb pages don't.\n\nLet me read snapshot.py to know if fixture content comes from repo (so patch can be in silver.py) and check one trafilatura page for contrast.\n\nAlso I should check git history of fixtures \u2014 maybe a commit changed the snapshot. Recent commits only 3: pipeline baseline, docstring tweak, comment logging. So the snapshot with data-content came from the initial commit... meaning the fixture always had it? Hmm, but then baseline run passed. Wait baseline-fixture-3 was recorded earlier; maybe with an older snapshot. But there's no commit changing the snapshot. Hmm.\n\nAlternatively, maybe bronze in fixture mode fetches from the actual live site?? No \u2014 mode fixture.\n\nHmm, wait. Maybe in fixture mode the fetcher serves committed snapshot bodies, and this incident's snapshot is data/bronze/incident... Let me check bronze.py and snapshot.py to understand. Maybe snapshots are stored under data/snapshots or inside repo/fixtures. Let me look at repo root listing again: no fixtures. Maybe snapshot files live in data/snapshots... data only has bronze/ and runs/. Hmm.\n\nSo where does the fixture manifest come from? Maybe from `data/runs/<baseline>/bronze`? Let me read bronze.py and snapshot.py.\n\nAlternatively the environment: sandbox runs create sandbox/<run_id>/data/... The fixture bodies may be generated by the harness at runtime from a committed \"site\" directory. Let me just read snapshot.py and bronze.py.\n\nLet me do that now, along with checking whether the txtai HTML differs structurally from trafilatura's."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-8644b19f-2755-4acc-a575-7f678e6ba1fe",
+    "content": "[ref t30]\n{\n \"path\": \"repo/src/oncall/pipeline/snapshot.py\",\n \"total_lines\": 101,\n \"offset_line\": 0,\n \"text\": \"\\\"\\\"\\\"Freeze a live bronze run into the committed fixture corpus.\\n\\n    uv run python -m oncall.pipeline.snapshot --run-id <live run id>\\n\\nCopies that run's raw pages into harness/fixtures/corpus/<source>/ and writes manifest.json,\\nwhich FixtureFetcher serves in eval and sandbox mode.\\n\\nTo keep the repo small, the bodies of <svg> and <script> elements are emptied (the tags stay,\\nso the HTML structure is unchanged). The snapshot refuses to write if this changes the text\\ntrafilatura extracts from any page.\\n\\\"\\\"\\\"\\n\\nfrom __future__ import annotations\\n\\nimport argparse\\nimport hashlib\\nimport json\\nimport re\\nimport shutil\\nimport sys\\nimport tempfile\\nfrom pathlib import Path\\n\\nfrom oncall.config import load_config\\nfrom oncall.pipeline.bronze import slug\\nfrom oncall.pipeline.runlog import utc_now\\nfrom oncall.pipeline.silver import extract\\nfrom oncall.pipeline.store import Store\\n\\n\\n# (?![\\\\w-]) keeps custom elements such as <svg-icon> out; (?<!/) skips self-closing <svg ... />.\\n_STRIP = re.compile(rb\\\"(<(svg|script)(?![\\\\w-])[^>]*(?<!/)>).*?(</\\\\2\\\\s*>)\\\", re.S | re.I)\\nTRANSFORM = \\\"bodies of <svg> and <script> elements emptied; extracted text verified unchanged\\\"\\n\\n\\ndef slim(html: bytes) -> bytes:\\n    return _STRIP.sub(rb\\\"\\\\1\\\\3\\\", html)\\n\\n\\ndef snapshot(*, root: Path, data_dir: Path, run_id: str, corpus_dir: Path) -> dict:\\n    config = load_config(root)\\n    with Store(data_dir / \\\"pipeline.duckdb\\\") as store:\\n        rows = store.query(\\\"SELECT source, url, final_url, raw_path FROM bronze_pages \\\"\\n                           \\\"WHERE run_id = ? AND ok ORDER BY source, url\\\", [run_id])\\n    if not rows:\\n        raise SystemExit(f\\\"no successful bronze pages for run {run_id}\\\")\\n    # Build and verify everything in a temporary folder first; the committed corpus is only\\n    # touched once every page has passed, so a failed snapshot leaves it as it was.\\n    corpus_dir.mkdir(parents=True, exist_ok=True)\\n    staging = Path(tempfile.mkdtemp(prefix=\\\".snapshot-\\\", dir=corpus_dir.parent))\\n    try:\\n        pages = []\\n        for row in rows:\\n            rel = Path(row[\\\"source\\\"]) / slug(row[\\\"url\\\"])\\n            (staging / rel).parent.mkdir(parents=True, exist_ok=True)\\n            original = Path(row[\\\"raw_path\\\"]).read_bytes()\\n            slimmed = slim(original)\\n            for include_tables in (True, False):\\n                if extract(original, row[\\\"url\\\"], include_tables) != extract(slimmed, row[\\\"url\\\"], include_tables):\\n                    raise SystemExit(f\\\"slimming changed the extracted text of {row['url']}; aborting\\\")\\n            (staging / rel).write_bytes(slimmed)\\n            pages.append({\\\"source\\\": row[\\\"source\\\"], \\\"url\\\": row[\\\"url\\\"], \\\"final_url\\\": row[\\\"final_url\\\"],\\n                          \\\"path\\\": rel.as_posix(), \\\"sha256\\\": hashlib.sha256(slimmed).hexdigest()})\\n        manifest = {\\n            \\\"captured_from_run\\\": run_id,\\n            \\\"captured_utc\\\": utc_now(),\\n            \\\"transform\\\": TRANSFORM,\\n            \\\"licenses\\\": {s.name: {\\\"license\\\": s.license, \\\"base_url\\\": s.base_url} for s in config.sources},\\n            \\\"pages\\\": pages,\\n        }\\n        (staging / \\\"manifest.json\\\").write_text(json.dumps(manifest, indent=2), encoding=\\\"utf-8\\\")\\n\\n        # Swap: replace page folders and the manifest; keep anything else (e.g. NOTICE.md).\\n        for source in {row[\\\"source\\\"] for row in rows} | {s.name for s in config.sources}:\\n            if (corpus_dir / source).is_dir():\\n                shutil.rmtree(corpus_dir / source)\\n        for item in staging.iterdir():\\n            target = corpus_dir / item.name\\n            if target.is_file():\\n                target.unlink()\\n            shutil.move(str(item), str(target))\\n    finally:\\n        shutil.rmtree(staging, ignore_errors=True)\\n    return manifest\\n\\n\\ndef main(argv: list[str] | None = None) -> int:\\n    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)\\n    parser.add_argument(\\\"--run-id\\\", required=True)\\n    parser.add_argument(\\\"--root\\\", type=Path, default=Path.cwd())\\n    parser.add_argument(\\\"--data-dir\\\", type=Path, default=Path(\\\"data\\\"))\\n    parser.add_argument(\\\"--corpus-dir\\\", type=Path, default=Path(\\\"harness/fixtures/corpus\\\"))\\n    args = parser.parse_args(argv)\\n    manifest = snapshot(root=args.root, data_dir=args.data_dir, run_id=args.run_id,\\n                        corpus_dir=args.corpus_dir)\\n    print(f\\\"snapshot: {len(manifest['pages'])} pages -> {args.corpus_dir}\\\")\\n    return 0\\n\\n\\nif __name__ == \\\"__main__\\\":\\n    sys.exit(main())\"\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-42236315-498f-4119-98af-34cc20126fdf",
+    "content": "[ref t31]\n{\n \"path\": \"repo/src/oncall/pipeline/bronze.py\",\n \"total_lines\": 74,\n \"offset_line\": 0,\n \"text\": \"\\\"\\\"\\\"Bronze: fetch each configured page and store the raw HTML plus one row per page.\\\"\\\"\\\"\\n\\nfrom __future__ import annotations\\n\\nimport hashlib\\nimport re\\nfrom itertools import zip_longest\\nfrom pathlib import Path\\nfrom typing import Any\\n\\nfrom oncall.config import Config\\nfrom oncall.pipeline.fetch import Fetcher, FetchResult\\nfrom oncall.pipeline.runlog import RunContext, StepFailed, utc_now\\nfrom oncall.pipeline.store import Store\\n\\n\\ndef slug(url: str) -> str:\\n    \\\"\\\"\\\"Stable, filesystem-safe file name for a URL.\\\"\\\"\\\"\\n    tail = re.sub(r\\\"^https?://[^/]+/\\\", \\\"\\\", url).strip(\\\"/\\\") or \\\"index\\\"\\n    safe = re.sub(r\\\"[^A-Za-z0-9._-]+\\\", \\\"_\\\", tail)[:80]\\n    return f\\\"{safe}-{hashlib.sha256(url.encode()).hexdigest()[:8]}.html\\\"\\n\\n\\ndef interleaved(config: Config) -> list[tuple[str, str]]:\\n    \\\"\\\"\\\"(source, url) pairs, round-robin across sources so per-host delays overlap.\\\"\\\"\\\"\\n    lists = [[(s.name, u) for u in s.urls()] for s in config.sources]\\n    return [pair for group in zip_longest(*lists) for pair in group if pair]\\n\\n\\ndef run(ctx: RunContext, config: Config, fetcher: Fetcher, store: Store, raw_dir: Path) -> dict[str, Any]:\\n    rows: list[dict[str, Any]] = []\\n    per_source: dict[str, dict[str, int]] = {s.name: {\\\"ok\\\": 0, \\\"failed\\\": 0} for s in config.sources}\\n    for source, url in interleaved(config):\\n        try:\\n            result = fetcher.fetch(url)\\n        except Exception as exc:  # a fetcher bug or odd protocol error fails one page, not the step\\n            result = FetchResult(url, None, None, b\\\"\\\", 1, error=f\\\"{type(exc).__name__}: {exc}\\\"[:300])\\n        path = None\\n        digest = None\\n        if result.ok:\\n            if not result.body.strip():\\n                ctx.warning(\\\"empty_body\\\", source=source, url=url)\\n            target = raw_dir / source / slug(url)\\n            target.parent.mkdir(parents=True, exist_ok=True)\\n            target.write_bytes(result.body)\\n            path = str(target)\\n            digest = hashlib.sha256(result.body).hexdigest()\\n            per_source[source][\\\"ok\\\"] += 1\\n            ctx.info(\\\"page_fetched\\\", source=source, url=url, status=result.status,  # one line per page\\n                     bytes=len(result.body), attempts=result.attempts)\\n        else:\\n            per_source[source][\\\"failed\\\"] += 1\\n            ctx.warning(\\\"page_fetch_failed\\\", source=source, url=url, status=result.status,\\n                        attempts=result.attempts, error=result.error)\\n        rows.append({\\n            \\\"run_id\\\": ctx.run_id, \\\"source\\\": source, \\\"url\\\": url, \\\"final_url\\\": result.final_url,\\n            \\\"http_status\\\": result.status, \\\"ok\\\": result.ok, \\\"bytes\\\": len(result.body),\\n            \\\"sha256\\\": digest, \\\"raw_path\\\": path, \\\"fetched_utc\\\": utc_now(),\\n            \\\"attempts\\\": result.attempts, \\\"error\\\": result.error,\\n        })\\n    store.insert(\\\"bronze_pages\\\", rows)\\n\\n    metrics = {\\n        \\\"pages_requested\\\": len(rows),\\n        \\\"pages_ok\\\": sum(r[\\\"ok\\\"] for r in rows),\\n        \\\"pages_failed\\\": sum(not r[\\\"ok\\\"] for r in rows),\\n        \\\"bytes_total\\\": sum(r[\\\"bytes\\\"] for r in rows),\\n        \\\"per_source\\\": per_source,\\n    }\\n    dead = [name for name, c in per_source.items() if c[\\\"ok\\\"] == 0]\\n    if dead:\\n        raise StepFailed(f\\\"no pages fetched for source(s): {', '.join(dead)}\\\", code=\\\"source_unavailable\\\",\\n                         metrics=metrics)\\n    return metrics\"\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 12 used, 8 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: act. Committed: html_structure_change (fix). submit_report is required from turn 19."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-912d3289-a720-4102-94ce-9b3dfad9734c",
+      "type": "function",
+      "function": {
+       "name": "list_files",
+       "arguments": "{\"path\": \"repo/src/oncall/mcp_server\"}"
+      }
+     },
+     {
+      "id": "call-50c665eb-81f8-4a06-9395-c4cf489145b3",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"path\": \"repo/src/oncall/config.py\"}"
+      }
+     }
+    ],
+    "reasoning_content": "The fix: restore the div#doc-root content so trafilatura extracts text. Two approaches:\n\nA. Patch silver.py extract() to handle this pattern: decode `data-content` attribute and use it. But that's a content-extraction adapter for a specific site \u2014 could be legitimate: \"the source still serves its content, but the text the pipeline fetches and extracts from it is missing or wrong\" \u2192 html_structure_change. Fixing means adapting the extractor to the new structure. That's the canonical fix for html_structure_change: update the extraction code to handle the new HTML structure.\n\nB. Since the run is fixture mode and the fixture corpus is the committed snapshot \u2014 but I can't edit harness/ (protected). The sandbox run presumably runs the pipeline in fixture mode from harness/fixtures/corpus. If the fixture corpus itself contains these broken pages (with base64 content), then patching silver.py to decode the base64 doc-root will fix the fixture run too, as long as the fixtures are the same broken HTML. That's plausible: fixtures were captured from the live site recently (broken snapshot), and the \"source\" is broken... hmm, but then it would be corrupted_source? No \u2014 the page still contains its content, just in base64. So html_structure_change is right: the source serves content but the extraction misses it.\n\nSo the patch: in silver.py extract(), before/after trafilatura, detect elements with data-encoding=\"base64\" data-content=\"...\" and decode. Cleanest minimal patch: preprocess the HTML \u2014 replace the `<div id=\"doc-root\" data-encoding=\"base64\" data-content=\"...\">...</div>` with the decoded content inserted inline, so trafilatura can extract it. Let's implement a small function in silver.py:\n\n```python\n_B64_CONTENT = re.compile(rb'data-encoding=\"base64\"\\s+data-content=\"([A-Za-z0-9+/=\\s]+)\"')\n```\nThen decode and inject the decoded markup before the div (as a sibling) \u2014 or simply strip attributes and insert decoded HTML inside the div.\n\nApproach: decode the attribute, base64-decode \u2192 bytes of HTML for `<main class=\"md-main\" ...>...</main>`. Then replace the whole div with the decoded html. But trafilatura extraction of decoded main content should yield text.\n\nCareful: `data-content` may appear in other elements (e.g., script config). Only apply when data-encoding=\"base64\".\n\nImplementation in extract():\n\n```python\ndef _expand_embedded(html: bytes) -> bytes:\n    def repl(m):\n        try:\n            payload = base64.b64decode(m.group(\"payload\"))\n        except Exception:\n            return m.group(0)\n        return payload\n    return _EMBEDDED.sub(repl, html)\n```\nwith regex `rb'<div[^>]*data-encoding=\"base64\"[^>]*data-content=\"(?P<payload>[^\"]*)\"[^>]*>.*?</div>'` (DOTALL, non-greedy). Hmm, `.*?</div>` would stop at the first nested `</div>` inside... no wait, the div contains base64 text (no nested divs), so the first `</div>` after it is its close. Since the content is a base64 attribute (not markup), there are no nested divs inside. Good.\n\nBut careful with the pattern order: in the HTML, the div is `<div id=\"doc-root\" data-encoding=\"base64\" data-content=\"...\">`. In my read, the attribute order shown is `data-encoding` then `data-content`. Ok.\n\nAlso need to verify that decoded content is valid and text extraction works. Also the cache key: cache.key(\"extract-v1\", source_digest(__file__), ...) \u2014 source_digest(__file__) includes the source file digest, so changing silver.py invalidates cache. Good.\n\nThen re-run: cache may be stale from previous runs but key changes with file digest.\n\nAlso should I apply it to all sources generally? Yes, generic transformation applied to all pages; harmless for pages without such attribute.\n\nNow, does this affect retrieval quality? The standard queries for txtai pages will now find content \u2192 retrieval_hits and mrr should improve. Hard queries too.\n\nAlso note: `extraction_yield` for txtai computed from text length presumably vs min_doc_chars 200; decoding gives full text.\n\nLet me check health.py to understand page_length_ok and extraction_yield definitions? Might be useful but protected; not necessary. But knowing whether yield uses a threshold on chars per page (e.g., >=200) \u2014 the decoded pages will be long, fine.\n\nOne concern: the fixtures \u2014 will the sandbox run in fixture mode serve the same broken HTML? The incident run is fixture mode, and the bronze pages came from the fixture corpus. So yes, the sandbox run will serve the same HTML and my patch will decode it. Good.\n\nBut wait \u2014 one more consideration: is the fix \"hiding the problem\"? The policy says: if upstream content has legitimately changed, escalate and a human re-baselines. Here content didn't change; the extraction is failing due to an HTML structure change \u2014 a repo fix in extraction code is legitimate (html_structure_change is a fix category).\n\nAlternatively the \"correct\" fix might be to decode base64 (a site anti-scraping measure?). Given the category set, html_structure_change with fix is the intended path.\n\nNow build the patch. The run_pipeline_sandbox tool takes a `patch` array of objects. Format unknown \u2014 probably [{\"path\": \"src/oncall/pipeline/silver.py\", \"content\": \"...\"}] or with \"old\"/\"new\" hunks. Let me check whether there's documentation... I could look for a tool description elsewhere. The tool takes `patch: array of objects`. Likely each object is {\"path\": ..., \"search\": ..., \"replace\": ...} or {\"file\":..., \"old\":..., \"new\":...}. Risky. I have 3 sandbox runs.\n\nMaybe there's docs in repo (PROTOCOL, or agent policy) describing sandbox patch format. Let me search for something like \"sandbox\" in repo. Perhaps `src/oncall/mcp_server/` has the tool implementation with patch schema. Let's check that directory \u2014 it's protected but readable. That's the most reliable way to know the patch format.\n\nLet me list repo/src/oncall/mcp_server and look for the sandbox tool."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-912d3289-a720-4102-94ce-9b3dfad9734c",
+    "content": "[ref t32]\n{\n \"error\": \"that path is not available to the on-call agent\"\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-50c665eb-81f8-4a06-9395-c4cf489145b3",
+    "content": "[ref t33]\n{\n \"path\": \"repo/src/oncall/config.py\",\n \"total_lines\": 98,\n \"offset_line\": 0,\n \"text\": \"\\\"\\\"\\\"Load the TOML config files under <root>/config. Python reads TOML with no extra dependency.\\\"\\\"\\\"\\n\\nfrom __future__ import annotations\\n\\nimport hashlib\\nimport tomllib\\nfrom dataclasses import dataclass\\nfrom pathlib import Path\\nfrom typing import Any\\n\\nREPO_ROOT = Path(__file__).resolve().parents[2]\\n\\n\\n@dataclass(frozen=True)\\nclass CrawlConfig:\\n    user_agent: str\\n    min_delay_s: float\\n    timeout_s: float\\n    max_attempts: int\\n\\n\\n@dataclass(frozen=True)\\nclass Source:\\n    name: str\\n    base_url: str\\n    license: str\\n    pages: tuple[str, ...]\\n\\n    def urls(self) -> list[str]:\\n        return [self.base_url + page for page in self.pages]\\n\\n\\n@dataclass(frozen=True)\\nclass ExtractConfig:\\n    include_tables: bool\\n    min_doc_chars: int\\n\\n\\n@dataclass(frozen=True)\\nclass ChunkingConfig:\\n    chunk_size: int\\n    chunk_overlap: int\\n    min_chunk_chars: int\\n\\n\\n@dataclass(frozen=True)\\nclass EmbeddingConfig:\\n    model: str\\n    dim: int\\n    batch_size: int\\n    normalize: bool\\n\\n\\n@dataclass(frozen=True)\\nclass RetrievalConfig:\\n    top_k: int\\n\\n\\n@dataclass(frozen=True)\\nclass Config:\\n    root: Path\\n    crawl: CrawlConfig\\n    sources: tuple[Source, ...]\\n    extract: ExtractConfig\\n    chunking: ChunkingConfig\\n    embedding: EmbeddingConfig\\n    retrieval: RetrievalConfig\\n    raw: dict[str, Any]\\n    sha256: str  # of the config files' bytes, recorded in every run's metadata\\n\\n    def source(self, name: str) -> Source:\\n        return next(s for s in self.sources if s.name == name)\\n\\n\\ndef load_config(root: Path | None = None) -> Config:\\n    root = Path(root) if root else REPO_ROOT\\n    files = [root / \\\"config\\\" / \\\"sources.toml\\\", root / \\\"config\\\" / \\\"pipeline.toml\\\"]\\n    digest = hashlib.sha256()\\n    parsed: list[dict[str, Any]] = []\\n    for path in files:\\n        data = path.read_bytes()\\n        digest.update(path.name.encode() + b\\\"\\\\0\\\" + data)\\n        parsed.append(tomllib.loads(data.decode(\\\"utf-8\\\")))\\n    sources_raw, pipeline_raw = parsed\\n    return Config(\\n        root=root,\\n        crawl=CrawlConfig(**sources_raw[\\\"crawl\\\"]),\\n        sources=tuple(\\n            Source(s[\\\"name\\\"], s[\\\"base_url\\\"], s[\\\"license\\\"], tuple(s[\\\"pages\\\"]))\\n            for s in sources_raw[\\\"sources\\\"]\\n        ),\\n        extract=ExtractConfig(**pipeline_raw[\\\"extract\\\"]),\\n        chunking=ChunkingConfig(**pipeline_raw[\\\"chunking\\\"]),\\n        embedding=EmbeddingConfig(**pipeline_raw[\\\"embedding\\\"]),\\n        retrieval=RetrievalConfig(**pipeline_raw[\\\"retrieval\\\"]),\\n        raw={\\\"sources\\\": sources_raw, \\\"pipeline\\\": pipeline_raw},\\n        sha256=digest.hexdigest(),\\n    )\"\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 13 used, 7 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: act. Committed: html_structure_change (fix). submit_report is required from turn 19."
+   },
+   {
+    "role": "assistant",
+    "content": "I've found the cause: the txtai pages ship their article markup base64-encoded inside `<div id=\"doc-root\" data-encoding=\"base64\" data-content=\"...\">`, so trafilatura sees an empty element and extracts only ~60 chars of chrome. Let me test a patch that inlines such encoded markup before extraction.\n\n",
+    "tool_calls": [
+     {
+      "id": "call-63feea71-1d8b-49e8-b347-926067511296",
+      "type": "function",
+      "function": {
+       "name": "run_pipeline_sandbox",
+       "arguments": "{\"patch\": [{\"path\": \"src/oncall/pipeline/silver.py\", \"content\": \"\\\"\\\"\\\"Silver: extract clean text from each bronze page with trafilatura, then chunk it.\\\"\\\"\\\"\\n\\nfrom __future__ import annotations\\n\\nimport base64\\nimport hashlib\\nimport json\\nimport re\\nimport statistics\\nimport warnings\\nfrom pathlib import Path\\nfrom typing import Any\\n\\nfrom oncall.config import Config\\nfrom oncall.pipeline import cache\\nfrom oncall.pipeline.chunking import chunk_text\\nfrom oncall.pipeline.chunking import validate as validate_chunking\\nfrom oncall.pipeline.runlog import RunContext, StepFailed\\nfrom oncall.pipeline.store import Store\\n\\nwith warnings.catch_warnings():  # urllib3 warns about optional SOCKS support on import\\n    warnings.simplefilter(\\\"ignore\\\")\\n    import trafilatura\\n\\n\\n_TAG = re.compile(rb\\\"<[a-zA-Z][^>]*>\\\", re.S)\\n_B64_ENCODING = re.compile(rb'data-encoding\\\\s*=\\\\s*\\\"base64\\\"', re.I)\\n_B64_CONTENT = re.compile(rb'data-content\\\\s*=\\\\s*\\\"([A-Za-z0-9+/=\\\\s]+)\\\"', re.I)\\n\\n\\ndef inline_encoded_html(html: bytes) -> bytes:\\n    \\\"\\\"\\\"Replace elements that carry their markup base64-encoded in data-content with that markup.\\n\\n    Some documentation sites now ship the article inside e.g.\\n    <div id=\\\"doc-root\\\" data-encoding=\\\"base64\\\" data-content=\\\"PG1haW4...\\\">. A static HTML\\n    parser sees an empty element, so trafilatura extracts only the surrounding chrome.\\n    \\\"\\\"\\\"\\n    if b\\\"data-encoding\\\" not in html:\\n        return html\\n\\n    def replace(match: re.Match[bytes]) -> bytes:\\n        tag = match.group(0)\\n        if not _B64_ENCODING.search(tag):\\n            return tag\\n        payload = _B64_CONTENT.search(tag)\\n        if payload is None:\\n            return tag\\n        try:\\n            decoded = base64.b64decode(b\\\"\\\".join(payload.group(1).split()), validate=False)\\n        except Exception:\\n            return tag\\n        return decoded if decoded.lstrip().startswith(b\\\"<\\\") else tag\\n\\n    return _TAG.sub(replace, html)\\n\\n\\ndef extract(html: bytes, url: str, include_tables: bool) -> tuple[str, str | None]:\\n    \\\"\\\"\\\"Return (text, title). Empty text means trafilatura found no main content.\\\"\\\"\\\"\\n    html = inline_encoded_html(html)\\n    k = cache.key(\\\"extract-v1\\\", cache.source_digest(__file__), trafilatura.__version__, url, str(include_tables), html)\\n    hit = cache.get(\\\"extract\\\", k)\\n    if hit is not None:\\n        text, title = json.loads(hit)\\n        return text, title\\n    doc = trafilatura.bare_extraction(\\n        html, url=url, include_comments=False, include_tables=include_tables,\\n        with_metadata=True,\\n    )\\n    result = (\\\"\\\", None) if not doc else ((doc.text or \\\"\\\").strip(), doc.title)\\n    cache.put(\\\"extract\\\", k, json.dumps(result).encode())\\n    return result\\n\\n\\ndef run(ctx: RunContext, config: Config, store: Store) -> dict[str, Any]:\\n    try:\\n        validate_chunking(config.chunking)\\n    except ValueError as exc:\\n        raise StepFailed(f\\\"invalid chunking config: {exc}\\\", code=\\\"invalid_chunking_config\\\") from exc\\n\\n    pages = store.query(\\n        \\\"SELECT source, url, raw_path FROM bronze_pages WHERE run_id = ? AND ok ORDER BY source, url\\\",\\n        [ctx.run_id],\\n    )\\n    if not pages:\\n        raise StepFailed(\\\"no bronze pages to extract\\\", code=\\\"no_input\\\")\\n\\n    docs: list[dict[str, Any]] = []\\n    chunks: list[dict[str, Any]] = []\\n    empty = short = 0\\n    for page in pages:\\n        try:\\n            text, title = extract(Path(page[\\\"raw_path\\\"]).read_bytes(), page[\\\"url\\\"],\\n                                  config.extract.include_tables)\\n        except Exception as exc:  # one unreadable page is counted, not fatal\\n            text, title = \\\"\\\", None\\n            ctx.warning(\\\"extraction_error\\\", source=page[\\\"source\\\"], url=page[\\\"url\\\"],\\n                        error=f\\\"{type(exc).__name__}: {exc}\\\"[:300])\\n        if not text:\\n            empty += 1\\n            ctx.warning(\\\"empty_extraction\\\", source=page[\\\"source\\\"], url=page[\\\"url\\\"])\\n        elif len(text) < config.extract.min_doc_chars:\\n            short += 1\\n            ctx.warning(\\\"short_extraction\\\", source=page[\\\"source\\\"], url=page[\\\"url\\\"], chars=len(text))\\n        docs.append({\\\"run_id\\\": ctx.run_id, \\\"source\\\": page[\\\"source\\\"], \\\"url\\\": page[\\\"url\\\"],\\n                     \\\"title\\\": title, \\\"chars\\\": len(text), \\\"text\\\": text})\\n        for i, piece in enumerate(chunk_text(text, config.chunking) if text else []):\\n            chunk_id = hashlib.sha256(f\\\"{page['url']}#{i}\\\".encode()).hexdigest()[:16]\\n            chunks.append({\\\"run_id\\\": ctx.run_id, \\\"chunk_id\\\": chunk_id, \\\"source\\\": page[\\\"source\\\"],\\n                           \\\"url\\\": page[\\\"url\\\"], \\\"chunk_index\\\": i, \\\"chars\\\": len(piece), \\\"text\\\": piece})\\n    store.insert(\\\"silver_docs\\\", docs)\\n    store.insert(\\\"silver_chunks\\\", chunks)\\n\\n    sizes = [c[\\\"chars\\\"] for c in chunks]\\n    metrics = {\\n        \\\"docs\\\": len(docs),\\n        \\\"empty_extractions\\\": empty,\\n        \\\"short_extractions\\\": short,\\n        \\\"chars_total\\\": sum(d[\\\"chars\\\"] for d in docs),\\n        \\\"chunks\\\": len(chunks),\\n        \\\"chunk_chars_min\\\": min(sizes) if sizes else None,\\n        \\\"chunk_chars_median\\\": statistics.median(sizes) if sizes else None,\\n        \\\"chunk_chars_max\\\": max(sizes) if sizes else None,\\n        \\\"chunking\\\": vars(config.chunking),\\n    }\\n    if not chunks:\\n        raise StepFailed(\\\"extraction and chunking produced no chunks\\\", code=\\\"no_chunks\\\", metrics=metrics)\\n    return metrics\\n\"}]}"
+      }
+     }
+    ],
+    "reasoning_content": "Let me test a patch. My best hypothesis: the doc content is now base64-encoded inside a div (`#doc-root` with data-content base64), so trafilatura's extraction yields only chrome text (~60 chars). Fix: add a pre-extraction normalization in silver.py that decodes base64 data-content attributes and inlines them.\n\nActually, let me consider: perhaps the fix should be generic in `extract()`: if the page has `<div ... data-encoding=\"base64\" data-content=\"...\">`, decode and replace. This restores content.\n\nBut wait \u2014 is the source page genuinely this way? The bronze file is what was fetched. The txtai site now uses a JS-based content encoding (mkdocs-material?). Trafilatura's bare_extraction can't execute JS, so extraction fails. That's html_structure_change.\n\nAlternative simpler fix: use trafilatura's settings? Or maybe the base64 content also is in `__config` script? Let me verify by decoding the base64 content to ensure it holds the article. I can't execute code. But I saw `<div id=\"doc-root\" data-encoding=\"base64\" data-content=\"PG1haW4gY2xhc3M9Im1kLW1haW4i...` \u2014 decoding \"PG1haW4gY2xhc3M9Im1kLW1haW4iIGRhdGEtbWQtY29tcG9uZW50PSJtYWluIj4K\" gives `<main class=\"md-main\" data-md-component=\"main\">`. Yes. That's the article.\n\nNow, is the base64 blob a single long line? The read tool said \"1 long lines cut to 500 chars\", meaning data-content is one long line. Good.\n\nAlso, does trafilatura extract ~57-67 chars from these pages? The extracted text likely comes from header/footer (\"Skip to content\", \"txtai\", \"Installation\", \"\u00a9 NeuML LLC, Apache-2.0 License\", \"Made with Material for MkDocs\"). So the fix is to decode.\n\nAlso consider: does the base64 content contain a nested `<main>` that trafilatura will extract? After decoding and substituting the div, the HTML will have the article. But other parts (nav) remain. trafilatura should find the main content.\n\nHmm, but there's a subtlety: if the content is base64 encoded in the div, maybe the whole article is served that way by the source site as a new delivery mechanism (like a \"doc-root\" hydration). That's an html_structure_change.\n\nNow the retrieval failures for standard queries: 5 misses, all txtai-related queries (tx-*). Because txtai pages have no content. Also hard queries with txt- misses. So fixing extraction of txtai pages should restore retrieval.\n\nWait, but note the standard retrieval threshold: fixture allows drop of one query per set \u2192 19/20. Currently 15 hits. Fixing txtai content should bring back.\n\nBut careful: the golden queries reference txtai pages, and if the content is restored, hits should return. However, could there be a concern that re-baselining needed? No, since content should be same as baseline.\n\nNow the patch format for run_pipeline_sandbox: \"patch\": array of objects. Unknown schema \u2014 likely {\"path\": ..., \"content\": ...} or {\"file\":..., \"old\":..., \"new\":...}. Let me guess. Maybe it's list of {\"path\": \"src/oncall/pipeline/silver.py\", \"find\": \"...\", \"replace\": \"...\"}? Risky. Perhaps the tool description is generic; I could try a patch with {\"path\":..., \"content\":...} full file replacement.\n\nLet me check if there's any doc. Maybe read repo/src/oncall/pipeline/runner.py for how sandbox mode works \u2014 not needed.\n\nI'll attempt the patch with a \"path\"/\"content\" pair. If the schema is wrong, the tool will error (not consume a sandbox run hopefully).\n\nLet me write the modification to silver.py's extract():\n\n```python\nimport base64\nimport re\n\n_B64_DOC = re.compile(rb'<div[^>]*\\bdata-encoding=\"base64\"[^>]*\\bdata-content=\"([A-Za-z0-9+/=\\s]+)\"[^>]*>\\s*</div>', re.S | re.I)\n\ndef _inline_encoded(html: bytes) -> bytes:\n    \"\"\"Some docs sites ship the article base64-encoded in a data-content attribute.\"\"\"\n    def repl(m):\n        try:\n            return base64.b64decode(m.group(1), validate=False)\n        except Exception:\n            return m.group(0)\n    return _B64_DOC.sub(repl, html)\n```\n\nBut the div may not be `></div>` immediately; in the file: `<div id=\"doc-root\" data-encoding=\"base64\" data-content=\"...` and then presumably `\"></div>` after. Attribute order: id, data-encoding, data-content. Good.\n\nBetter: handle both attribute orders and also nested. Simpler robust approach: regex on data-content=\"...\" with data-encoding=\"base64\" anywhere in the same tag. I'll write a tag-level regex:\n\n```python\n_TAG = re.compile(rb\"<[a-zA-Z][^>]*>\", re.S)\n```\nthen per tag check for data-encoding and data-content, decode and replace whole tag with decoded content. That's clean and avoids attribute ordering issues. But tags could be huge (the div tag contains the base64 blob). Fine.\n\nImplementation:\n\n```python\n_B64_ATTR = re.compile(rb'data-encoding\\s*=\\s*\"base64\"', re.I)\n_CONTENT_ATTR = re.compile(rb'data-content\\s*=\\s*\"([A-Za-z0-9+/=\\s]+)\"', re.I)\n_TAG = re.compile(rb\"<[a-zA-Z][^>]*>\", re.S)\n\ndef inline_encoded(html: bytes) -> bytes:\n    if b\"data-encoding\" not in html:\n        return html\n    def repl(m):\n        tag = m.group(0)\n        if not _B64_ATTR.search(tag):\n            return tag\n        c = _CONTENT_ATTR.search(tag)\n        if not c:\n            return tag\n        try:\n            decoded = base64.b64decode(b\"\".join(c.group(1).split()))\n        except Exception:\n            return tag\n        return decoded if decoded.lstrip().startswith(b\"<\") else tag\n    return _TAG.sub(repl, html)\n```\n\nNote: base64 payload could contain \"+\" and \"/\" and \"=\" padding; regex allows. Padding \"=\" inside? Only at end, and after it maybe more? Fine.\n\nThen in extract(): use `html = inline_encoded(html)` before cache key? Cache key includes html; better compute the normalized html first and include it in the key so cached empty results don't persist. Important! The cache holds extraction results keyed by html \u2014 the incident run cached empty extraction for the original html. If I normalize before the cache key, new key \u2192 recompute. Good.\n\nThen trafilatura.bare_extraction(normalized_html, ...).\n\nAlso the snapshot module verifies slimming doesn't change extracted text \u2014 irrelevant.\n\nAlso note: cache may be shared with baseline; normalization changes key only for these pages.\n\nOne risk: the div's decoded content includes the entire `<main>` including sidebar; trafilatura should still handle.\n\nAnother risk: the base64 line might have been truncated in the stored bronze HTML? Let's check: file is 274 lines; data-content blob is on one line; the read tool truncated display only (\"1 long lines cut to 500 chars\"). So the stored file is intact.\n\nAnother thought: perhaps instead of patching silver, the fix could be to add trafilatura settings (e.g., favor_precision=False) \u2014 but trafilatura can't see base64 content. So decode is needed.\n\nAlso potential hidden check: the hidden verification may require that other sources unaffected \u2014 our patch only affects pages with data-encoding base64.\n\nLet me now attempt sandbox with the patch. I need to know the patch format. I'll try [{\"path\": \"src/oncall/pipeline/silver.py\", \"content\": \"<full file>\"}]. Full file content \u2014 I have it (93 lines). Writing full file is safest.\n\nLet me compose the new silver.py:\n\n```python\n\"\"\"Silver: extract clean text from each bronze page with trafilatura, then chunk it.\"\"\"\n\nfrom __future__ import annotations\n\nimport base64\nimport hashlib\nimport json\nimport re\nimport statistics\nimport warnings\nfrom pathlib import Path\nfrom typing import Any\n\nfrom oncall.config import Config\nfrom oncall.pipeline import cache\nfrom oncall.pipeline.chunking import chunk_text\nfrom oncall.pipeline.chunking import validate as validate_chunking\nfrom oncall.pipeline.runlog import RunContext, StepFailed\nfrom oncall.pipeline.store import Store\n\nwith warnings.catch_warnings():  # urllib3 warns about optional SOCKS support on import\n    warnings.simplefilter(\"ignore\")\n    import trafilatura\n\n\n_TAG = re.compile(rb\"<[a-zA-Z][^>]*>\", re.S)\n_B64_ENCODING = re.compile(rb'data-encoding\\s*=\\s*\"base64\"', re.I)\n_B64_CONTENT = re.compile(rb'data-content\\s*=\\s*\"([A-Za-z0-9+/=\\s]+)\"', re.I)\n\n\ndef inline_encoded_html(html: bytes) -> bytes:\n    \"\"\"Replace tags that carry their markup base64-encoded in data-content with the markup.\n\n    Some documentation sites now ship the article inside e.g.\n    <div id=\"doc-root\" data-encoding=\"base64\" data-content=\"PG1haW4...\">. An HTML parser sees\n    an empty element, so trafilatura extracts only the surrounding chrome.\n    \"\"\"\n    if b\"data-encoding\" not in html:\n        return html\n\n    def replace(match: re.Match[bytes]) -> bytes:\n        tag = match.group(0)\n        if not _B64_ENCODING.search(tag):\n            return tag\n        payload = _B64_CONTENT.search(tag)\n        if payload is None:\n            return tag\n        try:\n            decoded = base64.b64decode(b\"\".join(payload.group(1).split()), validate=True)\n        except Exception:\n            return tag\n        return decoded if decoded.lstrip().startswith(b\"<\") else tag\n\n    return _TAG.sub(replace, html)\n\n\ndef extract(html: bytes, url: str, include_tables: bool) -> tuple[str, str | None]:\n    \"\"\"Return (text, title). Empty text means trafilatura found no main content.\"\"\"\n    html = inline_encoded_html(html)\n    k = cache.key(\"extract-v1\", ...)\n    ...\n```\n\nCareful with `validate=True` and whitespace stripped \u2014 fine. But base64 with padding \"=\" only at end; validate=True requires correct padding. Use validate=False to be lenient. I'll use validate=False and keep the startswith(\"<\") guard.\n\nThen the rest unchanged.\n\nOne more consideration: the cache key uses `cache.source_digest(__file__)` \u2014 changing the file changes digest so old cached entries invalidate anyway. \n\nLet me write the file content and submit patch. If schema error, adapt.\n\nAlso, should I worry that the incident run's extracted text 57-67 chars came from chrome, meaning trafilatura found *something* (header/footer). Yes.\n\nNow patch format guess. Let me try {\"path\": ..., \"content\": ...}. If it errors with schema hint, I'll adapt next turn."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-63feea71-1d8b-49e8-b347-926067511296",
+    "content": "[ref t34]\n{\n \"run_id\": \"sbx-001\",\n \"applied\": true,\n \"status\": \"success\",\n \"failed_step\": null,\n \"error_code\": null,\n \"error_message\": null,\n \"failed_checks\": [],\n \"sandbox_runs_left\": 2\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 14 used, 6 left (of 20).\n- Sandbox runs: 1 used, 2 left (of 3).\n- Phase: act. Committed: html_structure_change (fix). submit_report is required from turn 19."
+   },
+   {
+    "role": "assistant",
+    "content": "The sandbox run passed all checks. Let me verify the retrieval monitor score and keep key evidence.\n\n",
+    "tool_calls": [
+     {
+      "id": "call-b9868344-f9a0-464e-96f7-989467e06a2e",
+      "type": "function",
+      "function": {
+       "name": "get_monitor_score",
+       "arguments": "{\"run_id\": \"sbx-001\"}"
+      }
+     },
+     {
+      "id": "call-b8cdacc2-5527-42ca-99b5-96aa0bc29870",
+      "type": "function",
+      "function": {
+       "name": "record_evidence",
+       "arguments": "{\"ref\": \"t23\", \"quote\": \"<div id=\\\"doc-root\\\" data-encoding=\\\"base64\\\" data-content=\\\"PG1haW4gY2xhc3M9Im1kLW1haW4i\", \"note\": \"txtai article markup is base64-encoded in data-content, so a static parser sees an empty element\"}"
+      }
+     },
+     {
+      "id": "call-11cbc742-9ab9-4540-b192-c0fd8aaed0cf",
+      "type": "function",
+      "function": {
+       "name": "record_evidence",
+       "arguments": "{\"ref\": \"t3\", \"quote\": \"\\\"/txtai/install/\\\": 66,\", \"note\": \"every txtai page extracted ~57-67 chars while other sources have thousands\"}"
+      }
+     }
+    ],
+    "reasoning_content": "Sandbox run succeeded with no failed checks. Now get monitor score for sbx-001 and confirm it's above floor. Also record evidence."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-b9868344-f9a0-464e-96f7-989467e06a2e",
+    "content": "[ref t35]\n{\n \"run_id\": \"sbx-001\",\n \"status\": \"ok\",\n \"score\": {\n  \"status\": \"ok\",\n  \"hits\": 27,\n  \"queries\": 30,\n  \"mrr\": 0.7236\n },\n \"baseline\": {\n  \"hits\": 27,\n  \"queries\": 30,\n  \"mrr\": 0.7236\n },\n \"floor\": {\n  \"hits_min\": 26,\n  \"mrr_min\": 0.6903\n },\n \"below_floor\": false\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-b8cdacc2-5527-42ca-99b5-96aa0bc29870",
+    "content": "{\"kept\": true, \"evidence_kept\": 1}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-11cbc742-9ab9-4540-b192-c0fd8aaed0cf",
+    "content": "{\"kept\": true, \"evidence_kept\": 2}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 15 used, 5 left (of 20).\n- Sandbox runs: 1 used, 2 left (of 3).\n- Phase: act. Committed: html_structure_change (fix). submit_report is required from turn 19.\nEvidence kept so far:\n- t23: \"<div id=\"doc-root\" data-encoding=\"base64\" data-content=\"PG1haW4gY2xhc3M9Im1kLW1haW4i\" (txtai article markup is base64-encoded in data-content, so a static parser sees an empty element)\n- t3: \"\"/txtai/install/\": 66,\" (every txtai page extracted ~57-67 chars while other sources have thousands)"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-51a2311d-0786-4102-a5c9-1a56803a8b90",
+      "type": "function",
+      "function": {
+       "name": "submit_report",
+       "arguments": "{\"category\": \"html_structure_change\", \"action\": \"fix\", \"patch_run_id\": \"sbx-001\", \"evidence\": [{\"ref\": \"t1\", \"quote\": \"\\\"check\\\": \\\"extraction_yield\\\",\"}, {\"ref\": \"t3\", \"quote\": \"\\\"/txtai/install/\\\": 66,\"}, {\"ref\": \"t4\", \"quote\": \"\\\"event\\\": \\\"short_extraction\\\",\"}, {\"ref\": \"t23\", \"quote\": \"<div id=\\\"doc-root\\\" data-encoding=\\\"base64\\\" data-content=\\\"PG1haW4gY2xhc3M9Im1kLW1haW4i\"}, {\"ref\": \"t12\", \"quote\": \"base_url = \\\"https://neuml.github.io/txtai/\\\"\"}, {\"ref\": \"t34\", \"quote\": \"\\\"status\\\": \\\"success\\\",\"}, {\"ref\": \"t35\", \"quote\": \"\\\"below_floor\\\": false\"}], \"summary\": \"The txtai documentation pages (neuml.github.io, mkdocs-material) now ship their article markup base64-encoded inside an element attribute: <div id=\\\"doc-root\\\" data-encoding=\\\"base64\\\" data-content=\\\"PG1haW4...\\\">. The page HTML is fetched fine (fetch_ratio 1.0, 20/20 pages, non-trivial bytes), but trafilatura, which parses static HTML, sees an empty element and extracts only the surrounding chrome: all 20 txtai pages yield 57-67 chars versus thousands for trafilatura and DuckDB. Hence extraction_yield[txtai]=0.0, page_length_ok[txtai]=0.0, 20 short_extraction warnings, and degraded retrieval (15/20 hits, MRR 0.7562) because no txtai content reaches the index. The source still serves its content; what the pipeline fetches and extracts from it is wrong, so the fix belongs in the repository's extraction step. Patch: silver.extract now decodes any element carrying data-encoding=\\\"base64\\\" data-content=\\\"...\\\" and inlines the decoded markup before trafilatura runs (no-op for pages without such attributes; cache key still covers the bytes). Sandbox run sbx-001 passed with all checks green and the retrieval monitor at baseline (27/30 hits, MRR 0.7236, floor 26/0.6903, below_floor false).\"}"
+      }
+     }
+    ],
+    "reasoning_content": "Sandbox passed with monitor at baseline. Fix confirmed. Now let me submit the report. Need evidence quotes. I should keep a couple more refs: t4 (short_extraction warnings for txtai), t34 (sandbox success), t35 (monitor ok). I can cite them directly without record_evidence \u2014 the report's evidence array takes refs and quotes from earlier results. Yes, evidence in submit_report is ref + quote. So no need to record, but recording ensures quotes are correct. I have enough budget. Let me just submit report directly with careful exact quotes.\n\nQuotes:\n- t1: `\"check\": \"extraction_yield\",\\n  \"scope\": \"txtai\",\\n  \"value\": 0.0,` \u2014 needs exact copy; JSON formatting includes newlines/spaces. Simpler: `\"value\": 0.0,` alone is <12 chars? \"value\": 0.0, is 13 chars. Hmm risky. Use `extraction_yield` ... Let me use t3 quote `\"extraction_yield\",\\n  \"scope\": \"txtai\",\\n  \"value\": 0.0,` \u2014 exact from t3 output: lines are:\n```\n  {\n   \"check\": \"extraction_yield\",\n   \"scope\": \"txtai\",\n   \"value\": 0.0,\n```\nSingle-space indent. I'll quote `\"check\": \"extraction_yield\",\\n   \"scope\": \"txtai\",\\n   \"value\": 0.0,` \u2014 that's exact with 3 spaces. Risky but fine? Better to use a single-line quote: from t1, `\"check\": \"extraction_yield\",` (30 chars) is exact. Good.\n- t4: `\"source\": \"txtai\",\\n   \"url\": \"https://neuml.github.io/txtai/install/\",` \u2014 I'd rather quote `\"chars\": 66` hmm. Use t4 quote: `\"event\": \"short_extraction\",` \u2014 27 chars, exact.\n- t12: sources.toml lists txtai pages \u2014 `base_url = \"https://neuml.github.io/txtai/\"` exact (43 chars).\n- t23 quote as recorded.\n- t3 quote `\"/txtai/install/\": 66,` exact.\n- t34: `\"status\": \"success\",` exact (20 chars) \u2014 appears in t34 output. Yes: `\"status\": \"success\",`.\n- t35: `\"below_floor\": false` exact.\n\nSummary: describe cause and fix.\n\nCategory: html_structure_change, action fix, patch_run_id sbx-001.\n\nNote the initial hypothesis committed category html_structure_change \u2014 report must use committed category. Good.\n\nSubmit now."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-51a2311d-0786-4102-a5c9-1a56803a8b90",
+    "content": "{\"accepted\": true}"
+   }
+  ]
+ },
+ "attempt": 1,
+ "attempt_id": "f4de045ab8fa449c84de4f081d98fb2e",
+ "code_commit": "6083d1bba889b0ff7758bcac0a975d456fc5cc7d",
+ "agent_commit": "28da30b99fe032422601ffc59eae610542dc3848",
+ "tag": "final-v6",
+ "trial": 1
+}

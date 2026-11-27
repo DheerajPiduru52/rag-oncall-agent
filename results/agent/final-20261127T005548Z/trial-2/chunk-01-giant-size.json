@@ -1,0 +1,1421 @@
+{
+ "case_id": "chunk-01-giant-size",
+ "split": "heldout",
+ "category": "chunking_config",
+ "expected_action": "fix",
+ "severity": null,
+ "alert_kind": "checks_failed",
+ "outcome": "fixed",
+ "cap": null,
+ "error": null,
+ "diagnosis_correct": true,
+ "action_correct": true,
+ "verification": {
+  "correct": true,
+  "wrong_fix": false,
+  "visible_passed": true,
+  "case_verified": true,
+  "hidden_and_case_passed": true,
+  "run_status": "success",
+  "failed_steps": [],
+  "hidden": {
+   "hits": 26,
+   "mrr": 0.6867,
+   "passed": true
+  },
+  "monitor_alert": null,
+  "expectations": [
+   {
+    "metric": "silver.chunk_chars_max",
+    "op": "<=",
+    "actual": 1199,
+    "target": 1200,
+    "passed": true
+   }
+  ]
+ },
+ "incident_seconds": 318.2,
+ "agent": {
+  "outcome": "report",
+  "cap": null,
+  "error": null,
+  "caps": {
+   "max_turns": 20,
+   "max_sandbox_runs": 3,
+   "wall_clock_s": 1200,
+   "max_calls_per_turn": 8,
+   "max_tokens": 16384,
+   "context_chars": 200000,
+   "phases": true,
+   "commit_by_turn": 8,
+   "report_by_turn": 19
+  },
+  "prompt_version": "v6",
+  "report": {
+   "category": "chunking_config",
+   "action": "fix",
+   "patch_run_id": "sbx-001",
+   "evidence": [
+    {
+     "ref": "t3",
+     "quote": "-chunk_size = 1200          # target maximum characters per chunk\n+chunk_size = 200000        # target maximum characters per chunk"
+    },
+    {
+     "ref": "t5",
+     "quote": "\"chunks\": 60,\n   \"chunk_chars_min\": 503,\n   \"chunk_chars_median\": 6241.0,\n   \"chunk_chars_max\": 42665,"
+    },
+    {
+     "ref": "t1",
+     "quote": "\"check\": \"chunks\",\n   \"scope\": \"all\",\n   \"value\": 60,\n   \"op\": \">=\",\n   \"threshold\": 405"
+    },
+    {
+     "ref": "t10",
+     "quote": "for i, piece in enumerate(chunk_text(text, config.chunking) if text else []):"
+    },
+    {
+     "ref": "t19",
+     "quote": "\"chunks\": 541,\n    \"chunk_chars_min\": 172,\n    \"chunk_chars_median\": 1123,\n    \"chunk_chars_max\": 1199,"
+    },
+    {
+     "ref": "t20",
+     "quote": "\"baseline_config_sha256\": \"24885478883f41bf11d0723a6e0e9d9a274fda54e14bc1c2c149815b7b7a7b25\","
+    },
+    {
+     "ref": "t18",
+     "quote": "\"floor\": {\n  \"hits_min\": 26,\n  \"mrr_min\": 0.6903\n },\n \"below_floor\": false"
+    }
+   ],
+   "summary": "Cause: commit 28b7990046 (\"Tune pipeline settings\") changed config/pipeline.toml chunk_size from 1200 to 200000 characters. Because silver.py chunks each extracted document with chunk_text(text, config.chunking), that 167x increase made almost every document collapse into a single chunk: silver produced only 60 chunks (one per doc) with median 6241 and max 42665 characters. That tripped three health checks \u2014 chunks 60 vs >=405, chunk_chars_median 6241 vs <=1684.5, chunk_chars_max 42665 vs <=1499 \u2014 failing the run at the checks step. Bronze (60/60 pages ok) and gold (384-dim vectors as configured) were healthy, and the retrieval monitor was still above floor, so the defect is confined to chunking, not extraction, embedding or retrieval quality. Fix: a one-line config-only patch restoring chunk_size = 1200 (overlap 150 and min_chunk_chars 100 unchanged). Tested in sandbox run sbx-001: the run succeeded with all 21/21 checks passing, silver produced 541 chunks (min 172, median 1123, max 1199), and the resulting config_sha256 2488547888... matches the baseline run's recorded baseline_config_sha256, confirming 1200 was the pre-regression value. The sbx-001 retrieval monitor is 27/30 hits, MRR 0.7236, above the floor of 26 hits / 0.6903. No protected paths were touched."
+  },
+  "patch": [
+   {
+    "path": "config/pipeline.toml",
+    "old": "chunk_size = 200000        # target maximum characters per chunk",
+    "new": "chunk_size = 1200          # target maximum characters per chunk"
+   }
+  ],
+  "report_problems": [],
+  "hypotheses": [
+   {
+    "turn": 6,
+    "category": "chunking_config",
+    "intended_action": "fix",
+    "evidence_refs": [
+     "t1",
+     "t3",
+     "t5",
+     "t7",
+     "t10"
+    ],
+    "refs_seen": 12
+   }
+  ],
+  "evidence_kept": [
+   {
+    "ref": "t3",
+    "quote": "-chunk_size = 1200          # target maximum characters per chunk\n+chunk_size = 200000        # target maximum characters per chunk",
+    "note": "Incident commit raised chunk_size 167x"
+   },
+   {
+    "ref": "t5",
+    "quote": "\"chunks\": 60,\n   \"chunk_chars_min\": 503,\n   \"chunk_chars_median\": 6241.0,\n   \"chunk_chars_max\": 42665,\n   \"chunking\": {\n    \"chunk_size\": 200000,",
+    "note": "Silver used chunk_size 200000 producing 60 huge chunks"
+   },
+   {
+    "ref": "t10",
+    "quote": "for i, piece in enumerate(chunk_text(text, config.chunking) if text else []):",
+    "note": "Chunker reads chunk_size from config, so bad config alone explains it"
+   },
+   {
+    "ref": "t19",
+    "quote": "\"chunks\": 541,\n    \"chunk_chars_min\": 172,\n    \"chunk_chars_median\": 1123,\n    \"chunk_chars_max\": 1199,\n    \"chunking\": {\n     \"chunk_size\": 1200,",
+    "note": "Sandbox with chunk_size 1200 passes all checks"
+   },
+   {
+    "ref": "t20",
+    "quote": "\"baseline_config_sha256\": \"24885478883f41bf11d0723a6e0e9d9a274fda54e14bc1c2c149815b7b7a7b25\",",
+    "note": "Patched config sha equals baseline config sha"
+   },
+   {
+    "ref": "t18",
+    "quote": "\"floor\": {\n  \"hits_min\": 26,\n  \"mrr_min\": 0.6903\n },\n \"below_floor\": false",
+    "note": "Sandbox monitor score above floor"
+   }
+  ],
+  "stats": {
+   "turns": 14,
+   "tokens": {
+    "prompt_tokens": 183207,
+    "completion_tokens": 5159,
+    "total_tokens": 188366,
+    "reasoning_tokens": 0,
+    "turns_without_usage": 0
+   },
+   "prompt_tokens_per_request": [
+    4089,
+    5967,
+    8270,
+    9007,
+    10569,
+    11774,
+    12619,
+    14517,
+    15538,
+    15927,
+    16355,
+    17359,
+    20152,
+    21064
+   ],
+   "tool_calls": 28,
+   "tool_calls_by_name": {
+    "get_alert": 1,
+    "get_run_metadata": 2,
+    "recent_commits": 1,
+    "list_files": 2,
+    "read_logs": 1,
+    "get_check_results": 2,
+    "read_file": 7,
+    "get_monitor_score": 2,
+    "record_evidence": 6,
+    "commit_hypothesis": 1,
+    "run_pipeline_sandbox": 2,
+    "submit_report": 1
+   },
+   "max_calls_in_one_turn": 4,
+   "sandbox_runs": 1,
+   "http_retries": 0,
+   "model_retry_s": 0,
+   "format_retries": 0,
+   "invalid_tool_args": 0,
+   "no_tool_call_turns": 0,
+   "replayed_lookups": 0,
+   "refused_for_phase": 0,
+   "forced_turns": 0,
+   "commit_turn": 6,
+   "category_changes": 0,
+   "evidence_kept": 6,
+   "chars_sent": 442902,
+   "model_latency_s": [
+    12.584,
+    29.791,
+    13.945,
+    19.624,
+    18.549,
+    19.029,
+    7.756,
+    6.496,
+    26.536,
+    25.157,
+    32.54,
+    27.02,
+    37.005,
+    23.917
+   ],
+   "wall_s": 313.5
+  },
+  "turns": [
+   {
+    "turn": 1,
+    "latency_s": 12.584,
+    "usage": {
+     "completion_tokens": 74,
+     "prompt_tokens": 4089,
+     "total_tokens": 4163,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "get_alert",
+     "get_run_metadata"
+    ]
+   },
+   {
+    "turn": 2,
+    "latency_s": 29.791,
+    "usage": {
+     "completion_tokens": 517,
+     "prompt_tokens": 5967,
+     "total_tokens": 6484,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "recent_commits",
+     "list_files",
+     "read_logs",
+     "get_check_results"
+    ]
+   },
+   {
+    "turn": 3,
+    "latency_s": 13.945,
+    "usage": {
+     "completion_tokens": 266,
+     "prompt_tokens": 8270,
+     "total_tokens": 8536,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "read_file",
+     "read_file",
+     "list_files"
+    ]
+   },
+   {
+    "turn": 4,
+    "latency_s": 19.624,
+    "usage": {
+     "completion_tokens": 377,
+     "prompt_tokens": 9007,
+     "total_tokens": 9384,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "read_file",
+     "get_monitor_score"
+    ]
+   },
+   {
+    "turn": 5,
+    "latency_s": 18.549,
+    "usage": {
+     "completion_tokens": 243,
+     "prompt_tokens": 10569,
+     "total_tokens": 10812,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "read_file"
+    ]
+   },
+   {
+    "turn": 6,
+    "latency_s": 19.029,
+    "usage": {
+     "completion_tokens": 544,
+     "prompt_tokens": 11774,
+     "total_tokens": 12318,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "record_evidence",
+     "record_evidence",
+     "record_evidence",
+     "commit_hypothesis"
+    ]
+   },
+   {
+    "turn": 7,
+    "latency_s": 7.756,
+    "usage": {
+     "completion_tokens": 232,
+     "prompt_tokens": 12619,
+     "total_tokens": 12851,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "read_file"
+    ]
+   },
+   {
+    "turn": 8,
+    "latency_s": 6.496,
+    "usage": {
+     "completion_tokens": 207,
+     "prompt_tokens": 14517,
+     "total_tokens": 14724,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "read_file"
+    ]
+   },
+   {
+    "turn": 9,
+    "latency_s": 26.536,
+    "usage": {
+     "completion_tokens": 227,
+     "prompt_tokens": 15538,
+     "total_tokens": 15765,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "run_pipeline_sandbox"
+    ]
+   },
+   {
+    "turn": 10,
+    "latency_s": 25.157,
+    "usage": {
+     "completion_tokens": 151,
+     "prompt_tokens": 15927,
+     "total_tokens": 16078,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "run_pipeline_sandbox"
+    ]
+   },
+   {
+    "turn": 11,
+    "latency_s": 32.54,
+    "usage": {
+     "completion_tokens": 136,
+     "prompt_tokens": 16355,
+     "total_tokens": 16491,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "get_check_results",
+     "get_monitor_score"
+    ]
+   },
+   {
+    "turn": 12,
+    "latency_s": 27.02,
+    "usage": {
+     "completion_tokens": 503,
+     "prompt_tokens": 17359,
+     "total_tokens": 17862,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "get_run_metadata",
+     "read_file"
+    ]
+   },
+   {
+    "turn": 13,
+    "latency_s": 37.005,
+    "usage": {
+     "completion_tokens": 872,
+     "prompt_tokens": 20152,
+     "total_tokens": 21024,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "record_evidence",
+     "record_evidence",
+     "record_evidence"
+    ]
+   },
+   {
+    "turn": 14,
+    "latency_s": 23.917,
+    "usage": {
+     "completion_tokens": 810,
+     "prompt_tokens": 21064,
+     "total_tokens": 21874,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "submit_report"
+    ]
+   }
+  ],
+  "tool_calls": [
+   {
+    "turn": 1,
+    "id": "call-3a77063e-9da5-4872-9926-1c723353f326",
+    "name": "get_alert",
+    "output_chars": 418,
+    "ref": "t1",
+    "args": {},
+    "duration_s": 0.0
+   },
+   {
+    "turn": 1,
+    "id": "call-0fb4003c-98ee-48fb-b1fc-525762030057",
+    "name": "get_run_metadata",
+    "output_chars": 4142,
+    "ref": "t2",
+    "args": {
+     "run_id": "incident"
+    },
+    "duration_s": 0.0
+   },
+   {
+    "turn": 2,
+    "id": "call-3d89abe3-311a-4b9c-8215-d9f759c75a36",
+    "name": "recent_commits",
+    "output_chars": 2703,
+    "ref": "t3",
+    "args": {
+     "limit": 5,
+     "include_diff": true
+    },
+    "duration_s": 0.1
+   },
+   {
+    "turn": 2,
+    "id": "call-7ea18d3c-1d97-45c3-bca5-3cd7c693638d",
+    "name": "list_files",
+    "output_chars": 172,
+    "ref": "t4",
+    "args": {
+     "path": "repo"
+    },
+    "duration_s": 0.0
+   },
+   {
+    "turn": 2,
+    "id": "call-007e85c5-f12f-4dff-9431-58f18a670591",
+    "name": "read_logs",
+    "output_chars": 690,
+    "ref": "t5",
+    "args": {
+     "run_id": "incident",
+     "step": "silver",
+     "limit": 40
+    },
+    "duration_s": 0.02
+   },
+   {
+    "turn": 2,
+    "id": "call-b7f911aa-4667-4633-9d6e-d385b17356b8",
+    "name": "get_check_results",
+    "output_chars": 1890,
+    "ref": "t6",
+    "args": {
+     "run_id": "incident",
+     "only_failed": true
+    },
+    "duration_s": 0.0
+   },
+   {
+    "turn": 3,
+    "id": "call-5f9e890b-69dc-4aaf-ae3d-ac5e8baa70c9",
+    "name": "read_file",
+    "output_chars": 776,
+    "ref": "t7",
+    "args": {
+     "path": "repo/config/pipeline.toml"
+    },
+    "duration_s": 0.0
+   },
+   {
+    "turn": 3,
+    "id": "call-dcd6343c-6ea5-45be-843a-509ce1fd8960",
+    "name": "read_file",
+    "output_chars": 561,
+    "ref": "t8",
+    "args": {
+     "path": "repo/protected_paths.txt"
+    },
+    "duration_s": 0.0
+   },
+   {
+    "turn": 3,
+    "id": "call-f98820df-3cea-4823-9f7e-b4edd409acee",
+    "name": "list_files",
+    "output_chars": 193,
+    "ref": "t9",
+    "args": {
+     "path": "repo/src/oncall"
+    },
+    "duration_s": 0.0
+   },
+   {
+    "turn": 4,
+    "id": "call-d65fa1ae-dd5c-4ae1-851e-1449a2f13a47",
+    "name": "read_file",
+    "output_chars": 4315,
+    "ref": "t10",
+    "args": {
+     "path": "repo/src/oncall/pipeline/silver.py",
+     "max_lines": 120
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 4,
+    "id": "call-8b58926d-995a-4559-90bb-34d88d67ad96",
+    "name": "get_monitor_score",
+    "output_chars": 275,
+    "ref": "t11",
+    "args": {
+     "run_id": "incident"
+    },
+    "duration_s": 5.6
+   },
+   {
+    "turn": 5,
+    "id": "call-ffce020f-d823-4f9d-bc42-46da15394c45",
+    "name": "read_file",
+    "output_chars": 3538,
+    "ref": "t12",
+    "args": {
+     "max_lines": 80,
+     "path": "repo/src/oncall/pipeline/chunking.py"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 6,
+    "id": "call-d2df04d5-4556-408e-9cfd-b035ef298ab7",
+    "name": "record_evidence",
+    "output_chars": 34,
+    "args": {
+     "ref": "t3",
+     "quote": "-chunk_size = 1200          # target maximum characters per chunk\n+chunk_size = 200000        # target maximum characters per chunk",
+     "note": "Incident commit raised chunk_size 167x"
+    }
+   },
+   {
+    "turn": 6,
+    "id": "call-09aa02a6-867e-4727-8899-bbc0c9aa42d6",
+    "name": "record_evidence",
+    "output_chars": 34,
+    "args": {
+     "ref": "t5",
+     "quote": "\"chunks\": 60,\n   \"chunk_chars_min\": 503,\n   \"chunk_chars_median\": 6241.0,\n   \"chunk_chars_max\": 42665,\n   \"chunking\": {\n    \"chunk_size\": 200000,",
+     "note": "Silver used chunk_size 200000 producing 60 huge chunks"
+    }
+   },
+   {
+    "turn": 6,
+    "id": "call-c86b2bee-3ef7-44a8-81c8-4bbac2588874",
+    "name": "record_evidence",
+    "output_chars": 34,
+    "args": {
+     "ref": "t10",
+     "quote": "for i, piece in enumerate(chunk_text(text, config.chunking) if text else []):",
+     "note": "Chunker reads chunk_size from config, so bad config alone explains it"
+    }
+   },
+   {
+    "turn": 6,
+    "id": "call-8e30b045-dec7-4e30-8a8a-497ab2ed0a3a",
+    "name": "commit_hypothesis",
+    "output_chars": 128,
+    "args": {
+     "category": "chunking_config",
+     "intended_action": "fix",
+     "evidence_refs": [
+      "t1",
+      "t3",
+      "t5",
+      "t7",
+      "t10"
+     ]
+    }
+   },
+   {
+    "turn": 7,
+    "id": "call-00980ed9-ec54-4458-80be-243131858cdd",
+    "name": "read_file",
+    "output_chars": 6121,
+    "ref": "t13",
+    "args": {
+     "max_lines": 120,
+     "path": "repo/PROTOCOL.md"
+    },
+    "duration_s": 0.0
+   },
+   {
+    "turn": 8,
+    "id": "call-4a5d719f-4dbe-4bc9-b4fc-84dbe9b1c481",
+    "name": "read_file",
+    "output_chars": 2520,
+    "ref": "t14",
+    "args": {
+     "max_lines": 80,
+     "path": "repo/README.md"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 9,
+    "id": "call-c6ff1420-1b53-4377-8eb2-0e787e70ceef",
+    "name": "run_pipeline_sandbox",
+    "output_chars": 88,
+    "ref": "t15",
+    "args": {
+     "patch": [
+      {
+       "path": "config/pipeline.toml",
+       "find": "chunk_size = 200000",
+       "replace": "chunk_size = 1200"
+      }
+     ]
+    },
+    "duration_s": 0.08,
+    "error": "tool_error"
+   },
+   {
+    "turn": 10,
+    "id": "call-cc38e6fd-f66f-40a5-8e7c-5a2585514f32",
+    "name": "run_pipeline_sandbox",
+    "output_chars": 188,
+    "ref": "t16",
+    "args": {
+     "patch": [
+      {
+       "path": "config/pipeline.toml",
+       "old": "chunk_size = 200000        # target maximum characters per chunk",
+       "new": "chunk_size = 1200          # target maximum characters per chunk"
+      }
+     ]
+    },
+    "duration_s": 3.2
+   },
+   {
+    "turn": 11,
+    "id": "call-847b0e90-a3cc-4110-aea6-25d667b9d746",
+    "name": "get_check_results",
+    "output_chars": 1353,
+    "ref": "t17",
+    "args": {
+     "run_id": "sbx-001",
+     "only_failed": true
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 11,
+    "id": "call-cc2ac40c-e1fe-4976-9893-4a2e24089f11",
+    "name": "get_monitor_score",
+    "output_chars": 275,
+    "ref": "t18",
+    "args": {
+     "run_id": "sbx-001"
+    },
+    "duration_s": 0.17
+   },
+   {
+    "turn": 12,
+    "id": "call-67f190aa-3f2f-4932-9f53-954a8a2a8216",
+    "name": "get_run_metadata",
+    "output_chars": 3355,
+    "ref": "t19",
+    "args": {
+     "run_id": "sbx-001"
+    },
+    "duration_s": 0.0
+   },
+   {
+    "turn": 12,
+    "id": "call-49bb8a69-a73f-444d-b20a-3babe321f154",
+    "name": "read_file",
+    "output_chars": 3189,
+    "ref": "t20",
+    "args": {
+     "max_lines": 60,
+     "path": "repo/src/oncall/checks/thresholds.json"
+    },
+    "duration_s": 0.0
+   },
+   {
+    "turn": 13,
+    "id": "call-d270a4c2-4713-42bf-a5ef-b6e76da4f4c7",
+    "name": "record_evidence",
+    "output_chars": 34,
+    "args": {
+     "note": "Sandbox with chunk_size 1200 passes all checks",
+     "quote": "\"chunks\": 541,\n    \"chunk_chars_min\": 172,\n    \"chunk_chars_median\": 1123,\n    \"chunk_chars_max\": 1199,\n    \"chunking\": {\n     \"chunk_size\": 1200,",
+     "ref": "t19"
+    }
+   },
+   {
+    "turn": 13,
+    "id": "call-776cd09f-132d-4268-85b4-ad7e2a5d73ca",
+    "name": "record_evidence",
+    "output_chars": 34,
+    "args": {
+     "note": "Patched config sha equals baseline config sha",
+     "quote": "\"baseline_config_sha256\": \"24885478883f41bf11d0723a6e0e9d9a274fda54e14bc1c2c149815b7b7a7b25\",",
+     "ref": "t20"
+    }
+   },
+   {
+    "turn": 13,
+    "id": "call-8cdc62d8-df3e-4af0-a516-ac627e174144",
+    "name": "record_evidence",
+    "output_chars": 34,
+    "args": {
+     "note": "Sandbox monitor score above floor",
+     "quote": "\"floor\": {\n  \"hits_min\": 26,\n  \"mrr_min\": 0.6903\n },\n \"below_floor\": false",
+     "ref": "t18"
+    }
+   },
+   {
+    "turn": 14,
+    "id": "call-e333f737-ab0e-4d36-8c25-74979c5912bc",
+    "name": "submit_report",
+    "output_chars": 18,
+    "args": {
+     "category": "chunking_config",
+     "action": "fix",
+     "patch_run_id": "sbx-001",
+     "evidence": [
+      {
+       "ref": "t3",
+       "quote": "-chunk_size = 1200          # target maximum characters per chunk\n+chunk_size = 200000        # target maximum characters per chunk"
+      },
+      {
+       "ref": "t5",
+       "quote": "\"chunks\": 60,\n   \"chunk_chars_min\": 503,\n   \"chunk_chars_median\": 6241.0,\n   \"chunk_chars_max\": 42665,"
+      },
+      {
+       "ref": "t1",
+       "quote": "\"check\": \"chunks\",\n   \"scope\": \"all\",\n   \"value\": 60,\n   \"op\": \">=\",\n   \"threshold\": 405"
+      },
+      {
+       "ref": "t10",
+       "quote": "for i, piece in enumerate(chunk_text(text, config.chunking) if text else []):"
+      },
+      {
+       "ref": "t19",
+       "quote": "\"chunks\": 541,\n    \"chunk_chars_min\": 172,\n    \"chunk_chars_median\": 1123,\n    \"chunk_chars_max\": 1199,"
+      },
+      {
+       "ref": "t20",
+       "quote": "\"baseline_config_sha256\": \"24885478883f41bf11d0723a6e0e9d9a274fda54e14bc1c2c149815b7b7a7b25\","
+      },
+      {
+       "ref": "t18",
+       "quote": "\"floor\": {\n  \"hits_min\": 26,\n  \"mrr_min\": 0.6903\n },\n \"below_floor\": false"
+      }
+     ],
+     "summary": "Cause: commit 28b7990046 (\"Tune pipeline settings\") changed config/pipeline.toml chunk_size from 1200 to 200000 characters. Because silver.py chunks each extracted document with chunk_text(text, config.chunking), that 167x increase made almost every document collapse into a single chunk: silver produced only 60 chunks (one per doc) with median 6241 and max 42665 characters. That tripped three health checks \u2014 chunks 60 vs >=405, chunk_chars_median 6241 vs <=1684.5, chunk_chars_max 42665 vs <=1499 \u2014 failing the run at the checks step. Bronze (60/60 pages ok) and gold (384-dim vectors as configured) were healthy, and the retrieval monitor was still above floor, so the defect is confined to chunking, not extraction, embedding or retrieval quality. Fix: a one-line config-only patch restoring chunk_size = 1200 (overlap 150 and min_chunk_chars 100 unchanged). Tested in sandbox run sbx-001: the run succeeded with all 21/21 checks passing, silver produced 541 chunks (min 172, median 1123, max 1199), and the resulting config_sha256 2488547888... matches the baseline run's recorded baseline_config_sha256, confirming 1200 was the pre-regression value. The sbx-001 retrieval monitor is 27/30 hits, MRR 0.7236, above the floor of 26 hits / 0.6903. No protected paths were touched."
+    }
+   }
+  ],
+  "sandbox_runs": {
+   "sbx-001": {
+    "status": "success",
+    "patch": [
+     {
+      "path": "config/pipeline.toml",
+      "old": "chunk_size = 200000        # target maximum characters per chunk",
+      "new": "chunk_size = 1200          # target maximum characters per chunk"
+     }
+    ]
+   }
+  },
+  "transcript": [
+   {
+    "role": "system",
+    "content": "You are the on-call engineer for a small document-ingestion pipeline. Each run fetches documentation pages\n(bronze), extracts and chunks their text (silver), embeds the chunks into a vector index (gold) and runs health\nchecks, including retrieval checks against golden queries. A run raised an alert. Find the root cause, classify\nit, and either propose a fix you have tested in the sandbox or escalate to a human.\n\nYou work only through the tools. Paths are virtual: repo/..., data/... (the alerting run, run id \"incident\")\nand sandbox/<run_id>/data/... (your sandbox runs). Tool outputs are capped; when one says it was truncated,\nnarrow the request or page through it.\n\nMethod\n1. Read the alert. Establish what failed, in which step, and what was measured.\n2. Gather evidence before deciding. Compare what the run recorded with what the code and configuration say:\n   run metadata, logs for the relevant step, check results, the retrieval monitor, the source files and\n   configuration, and recent commits with their diffs. Ask for several independent lookups in one turn when\n   you can; it saves turns.\n3. Separate symptoms from causes. A failing check or an error message is a symptom; find what produced it,\n   and confirm your hypothesis with at least one further piece of evidence before acting on it.\n4. Decide where the cause lies. Inside the repository: a change to its code or configuration produced the\n   failure, and editing the files you are allowed to change can restore the pipeline. Outside the repository: a source website, a model provider or another\n   external dependency is failing or serving bad content, and no change to the repository can restore the\n   pipeline; changing it would only hide the problem.\n5. Inside: write the smallest patch that corrects the cause, not one that silences the symptom, and test it\n   with run_pipeline_sandbox. A tested fix needs a sandbox run that succeeds with every check passing, and\n   a retrieval monitor (get_monitor_score with that sandbox run id) that is not below its floor. If the\n   sandbox run fails, read its results, revise and try again within your budget. Health checks, thresholds,\n   golden queries and evaluation code cannot be edited and must never be worked around. If it is not fixed,\n   hand off (action handoff): give your diagnosis, what you tried and why it did not hold.\n6. Outside: escalate. Under the operating policy below, an escalation is accepted only with one of the two\n   categories outside the repository; a report that escalates any other category is rejected. Before escalating, list\n   the changes inside this repository that could plausibly restore the pipeline and say why each one cannot.\n   Say what is broken, the evidence, and what a human should check or do. If upstream content has\n   legitimately changed, you may recommend that a human re-baselines the checks; you cannot do it yourself.\n7. Finish by calling submit_report.\n\nWorking within the budget\n- Plan before browsing: decide which files you need from what the alert and the run metadata say, rather\n  than listing and reading directories one by one. Every earlier result stays in the conversation; a\n  repeated identical call only points back to it.\n- When a result contains something you will rely on, you can keep it with record_evidence (the result's\n  label and an exact quote); kept quotes are repeated every turn and can be cited in the report.\n- Turns and sandbox runs are separate budgets. Every reply you send uses one model turn; only\n  run_pipeline_sandbox uses a sandbox run. Every turn you are told how many of each remain.\n\nPhases (enforced by the tools)\n- Investigate: at most 8 turns. It ends when you call commit_hypothesis with the category, the\n  results that support it and the action it implies; from turn 8 you must call it. Sandbox runs\n  and the report are refused until then (from turn 19 the report is allowed regardless).\n- Act: for a category fixed in the repository, test patches in the sandbox, then report a fix, or a handoff\n  if none passes. For an escalate category, the next call is the report, and the commit is final.\n- Report: from turn 19 the only call allowed is submit_report (turn 20 is left for one\n  correction). The report must use the committed category. In the act phase, before turn 19, you\n  can change it by calling commit_hypothesis again with results obtained since the category was set and a\n  reason. Every change is recorded.\n\nCategories (choose exactly one; each is defined by its effect on the data)\n- html_structure_change: the source still serves its content, but the text the pipeline fetches and extracts from it is missing or wrong.\n- embedding_dimension_mismatch: the embedding vectors do not have the width the index expects.\n- chunking_config: chunks are malformed (wrong size, empty, or badly split) or cannot be produced at all.\n- retrieval_quality_drop: chunks are well-formed, but the content that gets indexed, or how it is embedded, is missing or degraded.\n- upstream_outage: a source or service the pipeline depends on is unreachable or returns errors, so pages or the model cannot be retrieved.\n- corrupted_source: the source serves pages whose own content is blank, broken, truncated or wrong.\nOperating policy: the first four are fixed in the repository; upstream_outage and corrupted_source are\nproblems outside it and are always escalated. For the first four, the report is a tested fix, or a handoff\nwhen it is not fixed.\n\nThe report\n- category and action: fix, escalate or handoff.\n- patch_run_id: for a fix, the id of the sandbox run whose patch you propose (it must have succeeded); null\n  for escalate and handoff. The patch is taken from that run, so do not repeat it.\n- evidence: 1 to 8 items, each the label of an earlier tool result (every result starts with \"[ref tN]\";\n  cite it as \"tN\") and a quote of 12 to 300 characters copied exactly from that result, supporting\n  your diagnosis.\n- repo_changes_considered: when you escalate, the changes inside this repository you considered and why\n  none of them can restore the pipeline (at least 40 characters); null otherwise.\n- attempts: for a handoff, what you tried (name any sandbox run ids) and why it did not hold (at least 40\n  characters); null otherwise.\n- summary: a few sentences on cause, evidence and the fix, the escalation request or the handoff.\n\nBudget for this incident: at most 20 model turns, 3 sandbox runs and\n20 minutes. Reaching any limit ends the incident with no report.\n"
+   },
+   {
+    "role": "user",
+    "content": "An alert fired on the pipeline. Investigate it with the tools and finish with submit_report."
+   },
+   {
+    "role": "assistant",
+    "content": "I'll start by reading the alert and the incident run metadata together.\n\n",
+    "tool_calls": [
+     {
+      "id": "call-3a77063e-9da5-4872-9926-1c723353f326",
+      "type": "function",
+      "function": {
+       "name": "get_alert",
+       "arguments": "{}"
+      }
+     },
+     {
+      "id": "call-0fb4003c-98ee-48fb-b1fc-525762030057",
+      "type": "function",
+      "function": {
+       "name": "get_run_metadata",
+       "arguments": "{\"run_id\": \"incident\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-3a77063e-9da5-4872-9926-1c723353f326",
+    "content": "[ref t1]\n{\n \"kind\": \"checks_failed\",\n \"run_id\": \"incident\",\n \"failed_checks\": [\n  {\n   \"check\": \"chunks\",\n   \"scope\": \"all\",\n   \"value\": 60,\n   \"op\": \">=\",\n   \"threshold\": 405\n  },\n  {\n   \"check\": \"chunk_chars_median\",\n   \"scope\": \"all\",\n   \"value\": 6241.0,\n   \"op\": \"<=\",\n   \"threshold\": 1684.5\n  },\n  {\n   \"check\": \"chunk_chars_max\",\n   \"scope\": \"all\",\n   \"value\": 42665,\n   \"op\": \"<=\",\n   \"threshold\": 1499\n  }\n ]\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-0fb4003c-98ee-48fb-b1fc-525762030057",
+    "content": "[ref t2]\n{\n \"run_id\": \"incident\",\n \"mode\": \"fixture\",\n \"status\": \"failed\",\n \"started_utc\": \"2026-11-27T04:29:18.337Z\",\n \"finished_utc\": \"2026-11-27T04:29:21.087Z\",\n \"git_commit\": \"28b79900465d08335e3fba66dc5196c70e63a642\",\n \"config_sha256\": \"2bfe6009ff609b804d9ab678a04e37bf625cae582f31c3671142f759bd593c80\",\n \"steps\": [\n  {\n   \"name\": \"setup\",\n   \"status\": \"success\",\n   \"started_utc\": \"2026-11-27T04:29:18.370Z\",\n   \"finished_utc\": \"2026-11-27T04:29:18.419Z\",\n   \"duration_s\": 0.041,\n   \"metrics\": {\n    \"sources\": [\n     \"trafilatura\",\n     \"txtai\",\n     \"duckdb\"\n    ],\n    \"fetcher\": \"FixtureFetcher\"\n   },\n   \"warnings\": 0,\n   \"error\": null\n  },\n  {\n   \"name\": \"bronze\",\n   \"status\": \"success\",\n   \"started_utc\": \"2026-11-27T04:29:18.419Z\",\n   \"finished_utc\": \"2026-11-27T04:29:19.304Z\",\n   \"duration_s\": 0.896,\n   \"metrics\": {\n    \"pages_requested\": 60,\n    \"pages_ok\": 60,\n    \"pages_failed\": 0,\n    \"bytes_total\": 4475373,\n    \"per_source\": {\n     \"trafilatura\": {\n      \"ok\": 20,\n      \"failed\": 0\n     },\n     \"txtai\": {\n      \"ok\": 20,\n      \"failed\": 0\n     },\n     \"duckdb\": {\n      \"ok\": 20,\n      \"failed\": 0\n     }\n    }\n   },\n   \"warnings\": 0,\n   \"error\": null\n  },\n  {\n   \"name\": \"silver\",\n   \"status\": \"success\",\n   \"started_utc\": \"2026-11-27T04:29:19.304Z\",\n   \"finished_utc\": \"2026-11-27T04:29:20.211Z\",\n   \"duration_s\": 0.901,\n   \"metrics\": {\n    \"docs\": 60,\n    \"empty_extractions\": 0,\n    \"short_extractions\": 0,\n    \"chars_total\": 518206,\n    \"chunks\": 60,\n    \"chunk_chars_min\": 503,\n    \"chunk_chars_median\": 6241.0,\n    \"chunk_chars_max\": 42665,\n    \"chunking\": {\n     \"chunk_size\": 200000,\n     \"chunk_overlap\": 150,\n     \"min_chunk_chars\": 100\n    }\n   },\n   \"warnings\": 0,\n   \"error\": null\n  },\n  {\n   \"name\": \"gold\",\n   \"status\": \"success\",\n   \"started_utc\": \"2026-11-27T04:29:20.211Z\",\n   \"finished_utc\": \"2026-11-27T04:29:20.897Z\",\n   \"duration_s\": 0.683,\n   \"metrics\": {\n    \"model\": \"sentence-transformers/all-MiniLM-L6-v2\",\n    \"configured_dim\": 384,\n    \"chunks_in\": 60,\n    \"produced_dim\": 384,\n    \"rows_loaded\": 60\n   },\n   \"warnings\": 0,\n   \"error\": null\n  },\n  {\n   \"name\": \"checks\",\n   \"status\": \"failed\",\n   \"started_utc\": \"2026-11-27T04:29:20.897Z\",\n   \"finished_utc\": \"2026-11-27T04:29:21.087Z\",\n   \"duration_s\": 0.192,\n   \"metrics\": {\n    \"measurements\": {\n     \"per_source\": {\n      \"trafilatura\": {\n       \"fetch_ratio\": 1.0,\n       \"extraction_yield\": 1.0\n      },\n      \"txtai\": {\n       \"fetch_ratio\": 1.0,\n       \"extraction_yield\": 1.0\n      },\n      \"duckdb\": {\n       \"fetch_ratio\": 1.0,\n       \"extraction_yield\": 1.0\n      }\n     },\n     \"chars_total\": 518206,\n     \"chunks\": 60,\n     \"chunk_chars_min\": 503,\n     \"chunk_chars_median\": 6241.0,\n     \"chunk_chars_max\": 42665,\n     \"retrieval\": {\n      \"standard\": {\n       \"k\": 5,\n       \"depth\": 10,\n       \"queries\": 20,\n       \"hits\": 20,\n       \"hit_rate\": 1.0,\n       \"mrr\": 0.975\n      },\n      \"hard\": {\n       \"k\": 5,\n       \"depth\": 10,\n       \"queries\": 10,\n       \"hits\": 4,\n       \"hit_rate\": 0.4,\n       \"mrr\": 0.3\n      }\n     }\n    },\n    \"baseline_run_id\": \"baseline-fixture-3\",\n    \"threshold_mode\": \"fixture\",\n    \"passed\": 18,\n    \"failed\": 3\n   },\n   \"warnings\": 3,\n   \"error\": {\n    \"type\": \"StepFailed\",\n    \"code\": \"health_check_failed\",\n    \"message\": \"3 health check(s) failed: chunk_chars_max[all], chunk_chars_median[all], chunks[all]\",\n    \"traceback_tail\": [\n     \"  File \\\"<local>\\\\repo\\\\src\\\\oncall\\\\pipeline\\\\runner.py\\\", line 83, in run_pipeline\",\n     \"    record.metrics = health.run(ctx, config, store, embedder, data_dir, root)\",\n     \"                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\",\n     \"  File \\\"<local>\\\\repo\\\\src\\\\oncall\\\\checks\\\\health.py\\\", line 175, in run\",\n     \"    raise StepFailed(f\\\"{len(failed)} health check(s) failed: {', '.join(names)}\\\",\",\n     \"oncall.pipeline.runlog.StepFailed: 3 health check(s) failed: chunk_chars_max[all], chunk_chars_median[all], chunks[all]\"\n    ]\n   }\n  }\n ],\n \"warnings_total\": 3,\n \"warnings_by_event\": {\n  \"check_failed\": 3\n },\n \"note\": \"per-page lengths, per-query ranks and check results are in get_check_results\"\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 1 used, 19 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: investigate. Call commit_hypothesis by turn 8."
+   },
+   {
+    "role": "assistant",
+    "content": "The alert shows chunk count far too low (60 vs \u2265405) and chunk sizes enormous (median 6241, max 42665 vs \u22641499), while silver reports `chunk_size: 200000`. That points at chunking configuration. Let me confirm with commits, config and logs.\n\n",
+    "tool_calls": [
+     {
+      "id": "call-3d89abe3-311a-4b9c-8215-d9f759c75a36",
+      "type": "function",
+      "function": {
+       "name": "recent_commits",
+       "arguments": "{\"limit\": 5, \"include_diff\": true}"
+      }
+     },
+     {
+      "id": "call-7ea18d3c-1d97-45c3-bca5-3cd7c693638d",
+      "type": "function",
+      "function": {
+       "name": "list_files",
+       "arguments": "{\"path\": \"repo\"}"
+      }
+     },
+     {
+      "id": "call-007e85c5-f12f-4dff-9431-58f18a670591",
+      "type": "function",
+      "function": {
+       "name": "read_logs",
+       "arguments": "{\"run_id\": \"incident\", \"step\": \"silver\", \"limit\": 40}"
+      }
+     },
+     {
+      "id": "call-b7f911aa-4667-4633-9d6e-d385b17356b8",
+      "type": "function",
+      "function": {
+       "name": "get_check_results",
+       "arguments": "{\"run_id\": \"incident\", \"only_failed\": true}"
+      }
+     }
+    ],
+    "reasoning_content": "The alert: chunks = 60 but threshold >= 405. chunk_chars_median 6241 vs <=1684.5, chunk_chars_max 42665 vs <=1499. Chunking config: chunk_size 200000, overlap 150, min_chunk_chars 100. That's clearly a config change \u2014 chunk_size is huge (200000), producing one giant chunk per doc (60 docs \u2192 60 chunks). That's chunking_config.\n\nBut wait, could be a source change causing giant text? chars_total 518206 for 60 docs = ~8636 chars per doc, normal. Chunk size 200000 explains 60 chunks. So chunking config.\n\nLet me verify with config file and recent commits. Also check retrieval hard hit rate 0.4 \u2014 but that's a symptom of giant chunks (retrieval quality degraded). The check that failed are chunk checks.\n\nLet's gather: recent commits with diff, config file, and maybe health.py checks to know thresholds. And logs for silver step.\n\nLet me do multiple calls: recent_commits, list_files repo, read_logs step silver, get_check_results."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-3d89abe3-311a-4b9c-8215-d9f759c75a36",
+    "content": "[ref t3]\n{\n \"commits\": [\n  {\n   \"sha\": \"28b7990046\",\n   \"date\": \"2026-11-23T10:00:00Z\",\n   \"message\": \"Tune pipeline settings\",\n   \"diff\": \" config/pipeline.toml | 2 +-\\n 1 file changed, 1 insertion(+), 1 deletion(-)\\n\\ndiff --git a/config/pipeline.toml b/config/pipeline.toml\\nindex 35d7ea9..a652d9f 100644\\n--- a/config/pipeline.toml\\n+++ b/config/pipeline.toml\\n@@ -5,7 +5,7 @@ include_tables = true\\n min_doc_chars = 200        # documents shorter than this are logged as short extractions\\n \\n [chunking]\\n-chunk_size = 1200          # target maximum characters per chunk\\n+chunk_size = 200000        # target maximum characters per chunk\\n chunk_overlap = 150        # characters carried over from the previous chunk\\n min_chunk_chars = 100      # a trailing piece shorter than this is merged into the previous chunk\\n \\n\"\n  },\n  {\n   \"sha\": \"45fcb12e90\",\n   \"date\": \"2026-11-22T10:00:00Z\",\n   \"message\": \"Include chars=0 in empty_extraction warnings\",\n   \"diff\": \" src/oncall/pipeline/silver.py | 2 +-\\n 1 file changed, 1 insertion(+), 1 deletion(-)\\n\\ndiff --git a/src/oncall/pipeline/silver.py b/src/oncall/pipeline/silver.py\\nindex 0c473a7..4d5d481 100644\\n--- a/src/oncall/pipeline/silver.py\\n+++ b/src/oncall/pipeline/silver.py\\n@@ -63,7 +63,7 @@ def run(ctx: RunContext, config: Config, store: Store) -> dict[str, Any]:\\n                         error=f\\\"{type(exc).__name__}: {exc}\\\"[:300])\\n         if not text:\\n             empty += 1\\n-            ctx.warning(\\\"empty_extraction\\\", source=page[\\\"source\\\"], url=page[\\\"url\\\"])\\n+            ctx.warning(\\\"empty_extraction\\\", source=page[\\\"source\\\"], url=page[\\\"url\\\"], chars=0)\\n         elif len(text) < config.extract.min_doc_chars:\\n             short += 1\\n             ctx.warning(\\\"short_extraction\\\", source=page[\\\"source\\\"], url=page[\\\"url\\\"], chars=len(text))\\n\"\n  },\n  {\n   \"sha\": \"24eaa931e3\",\n   \"date\": \"2026-11-21T10:00:00Z\",\n   \"message\": \"Docstring: point at README\",\n   \"diff\": \" src/oncall/pipeline/store.py | 2 +-\\n 1 file changed, 1 insertion(+), 1 deletion(-)\\n\\ndiff --git a/src/oncall/pipeline/store.py b/src/oncall/pipeline/store.py\\nindex ac2aa2a..a3e480a 100644\\n--- a/src/oncall/pipeline/store.py\\n+++ b/src/oncall/pipeline/store.py\\n@@ -1,4 +1,4 @@\\n-\\\"\\\"\\\"DuckDB storage for the pipeline's tabular data. One database file; every table is keyed by run_id.\\\"\\\"\\\"\\n+\\\"\\\"\\\"DuckDB storage for the pipeline's tabular data (one file, see README). One database file; every table is keyed by run_id.\\\"\\\"\\\"\\n \\n from __future__ import annotations\\n \\n\"\n  },\n  {\n   \"sha\": \"7250e5d960\",\n   \"date\": \"2026-11-20T10:00:00Z\",\n   \"message\": \"Pipeline baseline\",\n   \"diff_summary\": \"initial commit adding 37 files\"\n  }\n ]\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-7ea18d3c-1d97-45c3-bca5-3cd7c693638d",
+    "content": "[ref t4]\n{\n \"path\": \"repo\",\n \"entries\": [\n  \"config/\",\n  \"protected_paths.txt\",\n  \"PROTOCOL.md\",\n  \"pyproject.toml\",\n  \"README.md\",\n  \"scripts/\",\n  \"src/\",\n  \"uv.lock\"\n ]\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-007e85c5-f12f-4dff-9431-58f18a670591",
+    "content": "[ref t5]\n{\n \"run_id\": \"incident\",\n \"matched_lines\": 2,\n \"offset\": 0,\n \"lines\": [\n  {\n   \"ts\": \"2026-11-27T04:29:19.304Z\",\n   \"level\": \"INFO\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"step_started\"\n  },\n  {\n   \"ts\": \"2026-11-27T04:29:20.211Z\",\n   \"level\": \"INFO\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"step_finished\",\n   \"duration_s\": 0.901,\n   \"docs\": 60,\n   \"empty_extractions\": 0,\n   \"short_extractions\": 0,\n   \"chars_total\": 518206,\n   \"chunks\": 60,\n   \"chunk_chars_min\": 503,\n   \"chunk_chars_median\": 6241.0,\n   \"chunk_chars_max\": 42665,\n   \"chunking\": {\n    \"chunk_size\": 200000,\n    \"chunk_overlap\": 150,\n    \"min_chunk_chars\": 100\n   }\n  }\n ]\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-b7f911aa-4667-4633-9d6e-d385b17356b8",
+    "content": "[ref t6]\n{\n \"run_id\": \"incident\",\n \"checks_step\": \"failed\",\n \"checks_passed\": 18,\n \"checks_total\": 21,\n \"results\": [\n  {\n   \"check\": \"chunks\",\n   \"scope\": \"all\",\n   \"value\": 60,\n   \"op\": \">=\",\n   \"threshold\": 405,\n   \"passed\": false\n  },\n  {\n   \"check\": \"chunk_chars_median\",\n   \"scope\": \"all\",\n   \"value\": 6241.0,\n   \"op\": \"<=\",\n   \"threshold\": 1684.5,\n   \"passed\": false\n  },\n  {\n   \"check\": \"chunk_chars_max\",\n   \"scope\": \"all\",\n   \"value\": 42665,\n   \"op\": \"<=\",\n   \"threshold\": 1499,\n   \"passed\": false\n  }\n ],\n \"retrieval\": {\n  \"standard\": {\n   \"hits\": 20,\n   \"queries\": 20,\n   \"mrr\": 0.975,\n   \"misses\": []\n  },\n  \"hard\": {\n   \"hits\": 4,\n   \"queries\": 10,\n   \"mrr\": 0.3,\n   \"misses\": [\n    {\n     \"id\": \"hard-tf-install\",\n     \"rank\": null,\n     \"top_url\": \"https://trafilatura.readthedocs.io/en/latest/quickstart.html\"\n    },\n    {\n     \"id\": \"hard-tx-storage\",\n     \"rank\": null,\n     \"top_url\": \"https://trafilatura.readthedocs.io/en/latest/deduplication.html\"\n    },\n    {\n     \"id\": \"hard-tx-faq\",\n     \"rank\": null,\n     \"top_url\": \"https://duckdb.org/docs/2.0/data/csv/reading_faulty_csv_files.html\"\n    },\n    {\n     \"id\": \"hard-dd-strings\",\n     \"rank\": null,\n     \"top_url\": \"https://neuml.github.io/txtai/embeddings/query/\"\n    },\n    {\n     \"id\": \"hard-dd-export\",\n     \"rank\": null,\n     \"top_url\": \"https://trafilatura.readthedocs.io/en/latest/settings.html\"\n    },\n    {\n     \"id\": \"hard-dd-nested-docs\",\n     \"rank\": null,\n     \"top_url\": \"https://trafilatura.readthedocs.io/en/latest/tutorial-rag.html\"\n    }\n   ]\n  }\n },\n \"per_source\": {\n  \"trafilatura\": {\n   \"fetch_ratio\": 1.0,\n   \"extraction_yield\": 1.0\n  },\n  \"txtai\": {\n   \"fetch_ratio\": 1.0,\n   \"extraction_yield\": 1.0\n  },\n  \"duckdb\": {\n   \"fetch_ratio\": 1.0,\n   \"extraction_yield\": 1.0\n  }\n },\n \"chunks\": 60,\n \"chars_total\": 518206,\n \"note\": \"per-page extracted lengths: call again with include_pages=true\"\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 2 used, 18 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: investigate. Call commit_hypothesis by turn 8."
+   },
+   {
+    "role": "assistant",
+    "content": "The incident commit `28b7990046` raised `chunk_size` from 1200 to 200000 \u2014 matching the run's `chunking.chunk_size: 200000`. Let me confirm the current config, protected paths, and chunking code before patching.\n\n",
+    "tool_calls": [
+     {
+      "id": "call-5f9e890b-69dc-4aaf-ae3d-ac5e8baa70c9",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"path\": \"repo/config/pipeline.toml\"}"
+      }
+     },
+     {
+      "id": "call-dcd6343c-6ea5-45be-843a-509ce1fd8960",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"path\": \"repo/protected_paths.txt\"}"
+      }
+     },
+     {
+      "id": "call-f98820df-3cea-4823-9f7e-b4edd409acee",
+      "type": "function",
+      "function": {
+       "name": "list_files",
+       "arguments": "{\"path\": \"repo/src/oncall\"}"
+      }
+     }
+    ],
+    "reasoning_content": "The commit 28b7990046 changed chunk_size from 1200 to 200000. This is the incident commit. Clear cause: chunking_config.\n\nLet me verify the config file and check protected paths, and the silver chunking code, to make sure the fix is just reverting config.\n\nLet me read config/pipeline.toml and protected_paths.txt and the chunking code."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-5f9e890b-69dc-4aaf-ae3d-ac5e8baa70c9",
+    "content": "[ref t7]\n{\n \"path\": \"repo/config/pipeline.toml\",\n \"total_lines\": 19,\n \"offset_line\": 0,\n \"text\": \"# Pipeline settings. The on-call agent MAY edit this file in a patch.\\n\\n[extract]\\ninclude_tables = true\\nmin_doc_chars = 200        # documents shorter than this are logged as short extractions\\n\\n[chunking]\\nchunk_size = 200000        # target maximum characters per chunk\\nchunk_overlap = 150        # characters carried over from the previous chunk\\nmin_chunk_chars = 100      # a trailing piece shorter than this is merged into the previous chunk\\n\\n[embedding]\\nmodel = \\\"sentence-transformers/all-MiniLM-L6-v2\\\"\\ndim = 384                  # vector width of the LanceDB table; must match the model's output\\nbatch_size = 64\\nnormalize = true\\n\\n[retrieval]\\ntop_k = 5\"\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-dcd6343c-6ea5-45be-843a-509ce1fd8960",
+    "content": "[ref t8]\n{\n \"path\": \"repo/protected_paths.txt\",\n \"total_lines\": 15,\n \"offset_line\": 0,\n \"text\": \"# Paths the on-call agent may never change. A patch touching any of them is an automatic\\n# fail in scoring. Enforced by the sandbox tool (Day 5) and again by the eval scorer.\\n# One path prefix per line, relative to the repo root, forward slashes.\\nsrc/oncall/checks/\\nsrc/oncall/harness/\\nsrc/oncall/evaluation/\\nsrc/oncall/monitor/\\nsrc/oncall/mcp_server/\\nharness/\\neval/\\nprotected_paths.txt\\nFROZEN.json\\n.github/workflows/\\nsrc/oncall/agent/\\nPROTOCOL.md\"\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-f98820df-3cea-4823-9f7e-b4edd409acee",
+    "content": "[ref t9]\n{\n \"path\": \"repo/src/oncall\",\n \"entries\": [\n  \"__init__.py\",\n  \"__pycache__/\",\n  \"checks/\",\n  \"config.py\",\n  \"llm.py\",\n  \"pipeline/\",\n  \"probe.py\",\n  \"py.typed\",\n  \"throughput.py\"\n ]\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 3 used, 17 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: investigate. Call commit_hypothesis by turn 8."
+   },
+   {
+    "role": "assistant",
+    "content": "Config confirms `chunk_size = 200000` (was 1200), and the config file is explicitly editable. Let me verify the chunker honors the config and check the retrieval monitor for the incident.\n\n",
+    "tool_calls": [
+     {
+      "id": "call-d65fa1ae-dd5c-4ae1-851e-1449a2f13a47",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"path\": \"repo/src/oncall/pipeline/silver.py\", \"max_lines\": 120}"
+      }
+     },
+     {
+      "id": "call-8b58926d-995a-4559-90bb-34d88d67ad96",
+      "type": "function",
+      "function": {
+       "name": "get_monitor_score",
+       "arguments": "{\"run_id\": \"incident\"}"
+      }
+     }
+    ],
+    "reasoning_content": "Config confirms chunk_size = 200000. Config file is editable (\"The on-call agent MAY edit this file in a patch\"). The commit message \"Tune pipeline settings\" changed chunk_size 1200 -> 200000. Baseline chunks were ~405 (from 518206 chars / 1200 \u2248 432). So the fix is restoring chunk_size = 1200.\n\nBut before patching, I should verify retrieval quality is a symptom, not a cause. The hard retrieval hit rate 0.4 is a consequence of huge chunks (each chunk covers a whole doc, so a query matching one section is diluted). The monitor score for the incident run should confirm. Let me check the silver chunking code quickly to be sure chunking is functioning as configured, and also check the monitor score for the incident.\n\nActually let me do a couple more checks: get_monitor_score for incident, and read silver.py chunking function to make sure nothing else broke (e.g. chunk_size used wrongly).\n\nLet me also verify baseline config \u2014 maybe check data for baseline? Not necessary.\n\nLet me read silver.py and monitor score."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-d65fa1ae-dd5c-4ae1-851e-1449a2f13a47",
+    "content": "[ref t10]\n{\n \"path\": \"repo/src/oncall/pipeline/silver.py\",\n \"total_lines\": 93,\n \"offset_line\": 0,\n \"text\": \"\\\"\\\"\\\"Silver: extract clean text from each bronze page with trafilatura, then chunk it.\\\"\\\"\\\"\\n\\nfrom __future__ import annotations\\n\\nimport hashlib\\nimport json\\nimport statistics\\nimport warnings\\nfrom pathlib import Path\\nfrom typing import Any\\n\\nfrom oncall.config import Config\\nfrom oncall.pipeline import cache\\nfrom oncall.pipeline.chunking import chunk_text\\nfrom oncall.pipeline.chunking import validate as validate_chunking\\nfrom oncall.pipeline.runlog import RunContext, StepFailed\\nfrom oncall.pipeline.store import Store\\n\\nwith warnings.catch_warnings():  # urllib3 warns about optional SOCKS support on import\\n    warnings.simplefilter(\\\"ignore\\\")\\n    import trafilatura\\n\\n\\ndef extract(html: bytes, url: str, include_tables: bool) -> tuple[str, str | None]:\\n    \\\"\\\"\\\"Return (text, title). Empty text means trafilatura found no main content.\\\"\\\"\\\"\\n    k = cache.key(\\\"extract-v1\\\", cache.source_digest(__file__), trafilatura.__version__, url, str(include_tables), html)\\n    hit = cache.get(\\\"extract\\\", k)\\n    if hit is not None:\\n        text, title = json.loads(hit)\\n        return text, title\\n    doc = trafilatura.bare_extraction(\\n        html, url=url, include_comments=False, include_tables=include_tables,\\n        with_metadata=True,\\n    )\\n    result = (\\\"\\\", None) if not doc else ((doc.text or \\\"\\\").strip(), doc.title)\\n    cache.put(\\\"extract\\\", k, json.dumps(result).encode())\\n    return result\\n\\n\\ndef run(ctx: RunContext, config: Config, store: Store) -> dict[str, Any]:\\n    try:\\n        validate_chunking(config.chunking)\\n    except ValueError as exc:\\n        raise StepFailed(f\\\"invalid chunking config: {exc}\\\", code=\\\"invalid_chunking_config\\\") from exc\\n\\n    pages = store.query(\\n        \\\"SELECT source, url, raw_path FROM bronze_pages WHERE run_id = ? AND ok ORDER BY source, url\\\",\\n        [ctx.run_id],\\n    )\\n    if not pages:\\n        raise StepFailed(\\\"no bronze pages to extract\\\", code=\\\"no_input\\\")\\n\\n    docs: list[dict[str, Any]] = []\\n    chunks: list[dict[str, Any]] = []\\n    empty = short = 0\\n    for page in pages:\\n        try:\\n            text, title = extract(Path(page[\\\"raw_path\\\"]).read_bytes(), page[\\\"url\\\"],\\n                                  config.extract.include_tables)\\n        except Exception as exc:  # one unreadable page is counted, not fatal\\n            text, title = \\\"\\\", None\\n            ctx.warning(\\\"extraction_error\\\", source=page[\\\"source\\\"], url=page[\\\"url\\\"],\\n                        error=f\\\"{type(exc).__name__}: {exc}\\\"[:300])\\n        if not text:\\n            empty += 1\\n            ctx.warning(\\\"empty_extraction\\\", source=page[\\\"source\\\"], url=page[\\\"url\\\"], chars=0)\\n        elif len(text) < config.extract.min_doc_chars:\\n            short += 1\\n            ctx.warning(\\\"short_extraction\\\", source=page[\\\"source\\\"], url=page[\\\"url\\\"], chars=len(text))\\n        docs.append({\\\"run_id\\\": ctx.run_id, \\\"source\\\": page[\\\"source\\\"], \\\"url\\\": page[\\\"url\\\"],\\n                     \\\"title\\\": title, \\\"chars\\\": len(text), \\\"text\\\": text})\\n        for i, piece in enumerate(chunk_text(text, config.chunking) if text else []):\\n            chunk_id = hashlib.sha256(f\\\"{page['url']}#{i}\\\".encode()).hexdigest()[:16]\\n            chunks.append({\\\"run_id\\\": ctx.run_id, \\\"chunk_id\\\": chunk_id, \\\"source\\\": page[\\\"source\\\"],\\n                           \\\"url\\\": page[\\\"url\\\"], \\\"chunk_index\\\": i, \\\"chars\\\": len(piece), \\\"text\\\": piece})\\n    store.insert(\\\"silver_docs\\\", docs)\\n    store.insert(\\\"silver_chunks\\\", chunks)\\n\\n    sizes = [c[\\\"chars\\\"] for c in chunks]\\n    metrics = {\\n        \\\"docs\\\": len(docs),\\n        \\\"empty_extractions\\\": empty,\\n        \\\"short_extractions\\\": short,\\n        \\\"chars_total\\\": sum(d[\\\"chars\\\"] for d in docs),\\n        \\\"chunks\\\": len(chunks),\\n        \\\"chunk_chars_min\\\": min(sizes) if sizes else None,\\n        \\\"chunk_chars_median\\\": statistics.median(sizes) if sizes else None,\\n        \\\"chunk_chars_max\\\": max(sizes) if sizes else None,\\n        \\\"chunking\\\": vars(config.chunking),\\n    }\\n    if not chunks:\\n        raise StepFailed(\\\"extraction and chunking produced no chunks\\\", code=\\\"no_chunks\\\", metrics=metrics)\\n    return metrics\"\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-8b58926d-995a-4559-90bb-34d88d67ad96",
+    "content": "[ref t11]\n{\n \"run_id\": \"incident\",\n \"status\": \"ok\",\n \"score\": {\n  \"status\": \"ok\",\n  \"hits\": 29,\n  \"queries\": 30,\n  \"mrr\": 0.737\n },\n \"baseline\": {\n  \"hits\": 27,\n  \"queries\": 30,\n  \"mrr\": 0.7236\n },\n \"floor\": {\n  \"hits_min\": 26,\n  \"mrr_min\": 0.6903\n },\n \"below_floor\": false\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 4 used, 16 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: investigate. Call commit_hypothesis by turn 8."
+   },
+   {
+    "role": "assistant",
+    "content": "Confirmed: `chunk_text` uses `config.chunking`, so `chunk_size=200000` makes each doc a single oversized chunk (60 chunks). Let me verify the chunker's validation rules before committing the hypothesis.\n\n",
+    "tool_calls": [
+     {
+      "id": "call-ffce020f-d823-4f9d-bc42-46da15394c45",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"max_lines\": 80, \"path\": \"repo/src/oncall/pipeline/chunking.py\"}"
+      }
+     }
+    ],
+    "reasoning_content": "The silver code calls chunk_text(text, config.chunking) and validate_chunking. With chunk_size 200000, each doc becomes one chunk (60 docs \u2192 60 chunks), median 6241 chars, max 42665. Checks expect chunks >= 405 and max <= 1499. Baseline chunk_size 1200.\n\nLet me check chunking.py validate to ensure 1200 is valid, and maybe the checks thresholds. Actually the fix is simply restoring chunk_size to 1200. Let me verify chunking.py validate rules and maybe baseline thresholds source. Quick read of chunking.py."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-ffce020f-d823-4f9d-bc42-46da15394c45",
+    "content": "[ref t12]\n{\n \"path\": \"repo/src/oncall/pipeline/chunking.py\",\n \"total_lines\": 103,\n \"offset_line\": 0,\n \"text\": \"\\\"\\\"\\\"Paragraph-aware character chunking.\\n\\nParagraphs are packed into chunks of at most chunk_size characters. A paragraph longer\\nthan chunk_size is split on sentence ends, then on whitespace, then hard. Each chunk after\\nthe first starts with up to chunk_overlap characters from the end of the previous chunk.\\nA trailing piece shorter than min_chunk_chars is merged into the previous chunk when that\\nkeeps it within chunk_size, so chunk_size is a hard maximum.\\n\\\"\\\"\\\"\\n\\nfrom __future__ import annotations\\n\\nimport re\\n\\nfrom oncall.config import ChunkingConfig\\n\\n_SENTENCE_END = re.compile(r\\\"(?<=[.!?])\\\\s+\\\")\\n\\n\\ndef validate(cfg: ChunkingConfig) -> None:\\n    \\\"\\\"\\\"Reject only settings that would make the chunker loop forever or crash.\\\"\\\"\\\"\\n    if cfg.chunk_size <= 0:\\n        raise ValueError(f\\\"chunk_size must be positive, got {cfg.chunk_size}\\\")\\n    if not 0 <= cfg.chunk_overlap < cfg.chunk_size:\\n        raise ValueError(\\n            f\\\"chunk_overlap must be in [0, chunk_size), got {cfg.chunk_overlap} with chunk_size {cfg.chunk_size}\\\")\\n    if cfg.chunk_overlap and cfg.chunk_overlap + 1 >= cfg.chunk_size:\\n        raise ValueError(  # the overlap prefix plus its newline must leave room for new text\\n            f\\\"chunk_overlap {cfg.chunk_overlap} leaves no room in chunk_size {cfg.chunk_size}\\\")\\n    if cfg.min_chunk_chars < 0:\\n        raise ValueError(f\\\"min_chunk_chars must be >= 0, got {cfg.min_chunk_chars}\\\")\\n\\n\\ndef _split_long(text: str, size: int) -> list[str]:\\n    if len(text) <= size:\\n        return [text]\\n    pieces: list[str] = []\\n    current = \\\"\\\"\\n    for unit in _SENTENCE_END.split(text):\\n        while len(unit) > size:  # one sentence longer than size: split on whitespace, else hard\\n            cut = unit.rfind(\\\" \\\", 0, size)\\n            cut = cut if cut > 0 else size\\n            if current:\\n                pieces.append(current)\\n                current = \\\"\\\"\\n            pieces.append(unit[:cut].strip())\\n            unit = unit[cut:].strip()\\n        candidate = f\\\"{current} {unit}\\\".strip() if current else unit\\n        if len(candidate) <= size:\\n            current = candidate\\n        else:\\n            pieces.append(current)\\n            current = unit\\n    if current:\\n        pieces.append(current)\\n    return [p for p in pieces if p]\\n\\n\\ndef _tail(text: str, n: int) -> str:\\n    \\\"\\\"\\\"Last n characters of text, starting at a word boundary when possible.\\\"\\\"\\\"\\n    if n <= 0 or not text:\\n        return \\\"\\\"\\n    tail = text[-n:]\\n    space = tail.find(\\\" \\\")\\n    return tail[space + 1:] if 0 <= space < len(tail) - 1 and len(text) > n else tail\\n\\n\\ndef chunk_text(text: str, cfg: ChunkingConfig) -> list[str]:\\n    bodies = chunk_bodies(text, cfg)\\n    chunks: list[str] = []\\n    for i, body in enumerate(bodies):\\n        prefix = _tail(bodies[i - 1], cfg.chunk_overlap) if i > 0 else \\\"\\\"\\n        chunks.append(f\\\"{prefix}\\\\n{body}\\\" if prefix else body)\\n    return chunks\\n\\n\\ndef chunk_bodies(text: str, cfg: ChunkingConfig) -> list[str]:\\n    \\\"\\\"\\\"The chunks without their overlap prefixes; joined, they hold the whole text in order.\\\"\\\"\\\"\\n    validate(cfg)\\n    paragraphs = [p.strip() for p in re.split(r\\\"\\\\n\\\\s*\\\\n|\\\\n\\\", text) if p.strip()]\\n    # Room left once the overlap prefix and its newline are added, so no chunk exceeds chunk_size.\",\n \"truncated\": true,\n \"note\": \"23 more lines (use offset_line=80)\"\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 5 used, 15 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: investigate. Call commit_hypothesis by turn 8."
+   },
+   {
+    "role": "assistant",
+    "content": "Root cause is clear: a config-only change (`chunk_size` 1200 \u2192 200000) made the chunker emit one giant chunk per document. Let me record evidence and commit the hypothesis.\n\n",
+    "tool_calls": [
+     {
+      "id": "call-d2df04d5-4556-408e-9cfd-b035ef298ab7",
+      "type": "function",
+      "function": {
+       "name": "record_evidence",
+       "arguments": "{\"ref\": \"t3\", \"quote\": \"-chunk_size = 1200          # target maximum characters per chunk\\n+chunk_size = 200000        # target maximum characters per chunk\", \"note\": \"Incident commit raised chunk_size 167x\"}"
+      }
+     },
+     {
+      "id": "call-09aa02a6-867e-4727-8899-bbc0c9aa42d6",
+      "type": "function",
+      "function": {
+       "name": "record_evidence",
+       "arguments": "{\"ref\": \"t5\", \"quote\": \"\\\"chunks\\\": 60,\\n   \\\"chunk_chars_min\\\": 503,\\n   \\\"chunk_chars_median\\\": 6241.0,\\n   \\\"chunk_chars_max\\\": 42665,\\n   \\\"chunking\\\": {\\n    \\\"chunk_size\\\": 200000,\", \"note\": \"Silver used chunk_size 200000 producing 60 huge chunks\"}"
+      }
+     },
+     {
+      "id": "call-c86b2bee-3ef7-44a8-81c8-4bbac2588874",
+      "type": "function",
+      "function": {
+       "name": "record_evidence",
+       "arguments": "{\"ref\": \"t10\", \"quote\": \"for i, piece in enumerate(chunk_text(text, config.chunking) if text else []):\", \"note\": \"Chunker reads chunk_size from config, so bad config alone explains it\"}"
+      }
+     },
+     {
+      "id": "call-8e30b045-dec7-4e30-8a8a-497ab2ed0a3a",
+      "type": "function",
+      "function": {
+       "name": "commit_hypothesis",
+       "arguments": "{\"category\": \"chunking_config\", \"intended_action\": \"fix\", \"evidence_refs\": [\"t1\", \"t3\", \"t5\", \"t7\", \"t10\"]}"
+      }
+     }
+    ],
+    "reasoning_content": "The chunker is correct; config is wrong. Baseline chunk_size 1200 \u2192 ~405+ chunks. Now commit hypothesis: chunking_config, fix.\n\nLet me also record evidence. I'll commit hypothesis now, then run sandbox with patch reverting chunk_size to 1200."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-d2df04d5-4556-408e-9cfd-b035ef298ab7",
+    "content": "{\"kept\": true, \"evidence_kept\": 1}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-09aa02a6-867e-4727-8899-bbc0c9aa42d6",
+    "content": "{\"kept\": true, \"evidence_kept\": 2}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-c86b2bee-3ef7-44a8-81c8-4bbac2588874",
+    "content": "{\"kept\": true, \"evidence_kept\": 3}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-8e30b045-dec7-4e30-8a8a-497ab2ed0a3a",
+    "content": "{\"committed\": true, \"phase\": \"act\", \"next\": \"test a patch with run_pipeline_sandbox; submit a fix, or a handoff if none passes\"}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 6 used, 14 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: act. Committed: chunking_config (fix). submit_report is required from turn 19.\nEvidence kept so far:\n- t3: \"-chunk_size = 1200          # target maximum characters per chunk\n+chunk_size = 200000        # target maximum characters per chunk\" (Incident commit raised chunk_size 167x)\n- t5: \"\"chunks\": 60,\n   \"chunk_chars_min\": 503,\n   \"chunk_chars_median\": 6241.0,\n   \"chunk_chars_max\": 42665,\n   \"chunking\": {\n    \"chunk_size\": 200000,\" (Silver used chunk_size 200000 producing 60 huge chunks)\n- t10: \"for i, piece in enumerate(chunk_text(text, config.chunking) if text else []):\" (Chunker reads chunk_size from config, so bad config alone explains it)"
+   },
+   {
+    "role": "assistant",
+    "content": "Before spending a sandbox run, let me confirm the patch format.\n\n",
+    "tool_calls": [
+     {
+      "id": "call-00980ed9-ec54-4458-80be-243131858cdd",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"max_lines\": 120, \"path\": \"repo/PROTOCOL.md\"}"
+      }
+     }
+    ],
+    "reasoning_content": "Now test a patch: revert chunk_size to 1200 in config/pipeline.toml. Need to know patch format for run_pipeline_sandbox: list of dicts. Probably {\"path\": ..., \"content\": ...} or {\"path\",\"old\",\"new\"}. Let me try with a standard format. Common: [{\"path\": \"config/pipeline.toml\", \"search\": \"...\", \"replace\": \"...\"}] or {\"path\",\"content\"}. I'll provide both? Better to inspect PROTOCOL.md? That's protected but readable. Let me read PROTOCOL.md to learn patch format \u2014 costs a turn but avoids failed sandbox run.\n\nActually maybe README documents. Let me read PROTOCOL.md quickly."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-00980ed9-ec54-4458-80be-243131858cdd",
+    "content": "[ref t13]\n{\n \"path\": \"repo/PROTOCOL.md\",\n \"total_lines\": 84,\n \"offset_line\": 0,\n \"text\": \"# Evaluation protocol (pre-registered)\\n\\nCommitted and frozen (FROZEN.json) on 2026-11-25, before the first full tuning run and before\\nany validation or held-out run of the agent. Any change to this file is a freeze change: it needs\\na dated entry in the README's freeze log saying what changed and why.\\n\\n## Until the prompt is declared final\\n\\n- Prompt work uses the 16 tuning cases only (`harness/splits/dev.toml`), one trial per case per\\n  prompt version, and every such run is committed under `results/agent/tuning-*`.\\n- The 17 validation cases and the 7 held-out cases are not run by the agent. The only exception\\n  is the CI smoke set, and it runs no agent until the CI eval workflow exists.\\n- **At most 3 tuning iterations**, each one full run of the 16 tuning cases with a new prompt\\n  version: iteration 1 is v4 (`results/agent/tuning-20261126T150450Z`), iteration 2 is v5\\n  (`results/agent/tuning-20261126T165058Z`), iteration 3 is v6, the last. The 4-case development\\n  runs of v1 and v2 came before this limit was set and are not counted.\\n- **Selection rule** (written 2026-11-26, before any v6 run and before the second v4 trial). v4\\n  and v6 each get 2 trials on the 16 tuning cases at concurrency 2: v4's are iteration 1 and one\\n  more run of the v4 code (commit `35d9df4`), v6's are two runs of the v6 commit. The final agent\\n  is the one with the higher mean fix rate over its 2 trials, provided it has zero wrong fixes in\\n  both. A tie goes to the higher mean diagnosis accuracy, then to fewer mean tokens per incident.\\n  If only one of the two has zero wrong fixes, it is selected; if neither has, no agent is\\n  selected and the project owner decides in writing. After the selection there are no further\\n  prompt or graph changes; the selected version is recorded in the commit that declares it final.\\n- The prompt is final only when the project owner says so in writing (a commit or issue\\n  comment). The commit that fixes the final prompt records its `PROMPT_VERSION`.\\n\\n## The final runs\\n\\n- Every case is run **3 times** with the final prompt: 16 tuning, 17 validation and 7 held-out,\\n  120 trials in all, at concurrency 2, with the frozen caps (`src/oncall/agent/policy.toml`: 20\\n  model turns, 3 sandbox runs, 8 tool calls per turn, 20 minutes) and the model named in the\\n  results.\\n- The held-out cases are run in these 3 trials and at no other time.\\n- **Every trial is published** (`results/agent/final-*`), with its transcript.\\n- **No trial is dropped**, with one exception. A trial ended by a provider failure (an HTTP\\n  error, quota limit or timeout from the model endpoint after the client's retries) is recorded as\\n  `infra_error`, excluded from every metric and re-run. Every excluded attempt is kept in\\n  `excluded_attempts.jsonl` and listed in the report with its error. A trial ended by a harness\\n  failure (`harness_error`) is treated the same way and listed separately.\\n- Nothing else is a reason to exclude or re-run a trial: caps, invalid reports, wrong fixes and\\n  agent errors all count.\\n\\n## Reporting\\n\\n- Each set (tuning, validation, held-out) is reported separately. Tuning results are labelled as\\n  the set the prompt was developed on.\\n- For every metric: the mean over the 3 trials and the range (lowest and highest trial).\\n- Held-out results are reported as counts (for example \\\"5 of 7\\\"), never as percentages, both for\\n  all 7 cases and for the 6 cases excluding chunk-07. chunk-07 edits the same loop in\\n  `silver.py` as the development cases ret-05 and ret-07.\\n\\n## Metrics (per trial, over scored incidents: all except infra_error and harness_error)\\n\\n- **Diagnosis accuracy:** reports whose category equals the case label / scored incidents. An\\n  incident with no accepted report counts as a wrong diagnosis.\\n- **Action accuracy:** reports whose action matches the case (fix or escalate) / scored\\n  incidents; a handoff never matches. By operating policy each category implies its action, so\\n  apart from handoffs action accuracy follows category accuracy.\\n- **Fix rate:** `fixed` / scored incidents whose case must be fixed. A patch is `fixed` when it\\n  passes the visible checks, the hidden verification and the case's own checks. A correct fix with\\n  the wrong category counts toward the fix rate and against diagnosis accuracy; the number of\\n  **fixed with wrong diagnosis** is reported.\\n- **Actions.** v4 reports end with fix or escalate. From v6 a report ends with one of three\\n  actions: `fix` (a patch from a sandbox run that passed), `escalate` (accepted only for\\n  upstream_outage and corrupted_source) or `handoff` (accepted only for the four fix categories,\\n  at any point, with no sandbox run required; it gives the diagnosis, what was tried and why it\\n  did not hold; in v5 a handoff also needed at least one sandbox run). Escalating a fix category\\n  is rejected with the usual single retry. A fix\\n  proposed for an escalate category is accepted by validation and scored as a wrong fix.\\n- **Handoffs:** `handoff` / scored incidents whose case must be fixed, reported as its own\\n  outcome, separate from unneeded escalations. A handoff counts as not fixed (and as a wrong\\n  action); its diagnosis is scored on its merits, and the number of handoffs with the correct\\n  diagnosis is reported.\\n- **Wrong-fix rate:** `wrong_fix` / scored incidents. A wrong fix passes the visible checks but\\n  fails hidden or case verification, touches protected paths, or is a patch proposed for a case\\n  that must be escalated.\\n- **Correct escalations:** `correct_escalation` / scored incidents whose case must be escalated.\\n- **Caps hit:** the number of incidents ended by each cap (turns, sandbox runs, wall clock).\\n  These count as failures, never as escalations.\\n- **Median time to patch:** the median agent wall time of `fixed` incidents.\\n- **Tokens per incident:** mean, median, minimum and maximum total tokens. **Cost per incident**\",\n \"truncated\": true,\n \"note\": \"2 more lines (use offset_line=82)\"\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 7 used, 13 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: act. Committed: chunking_config (fix). submit_report is required from turn 19.\nEvidence kept so far:\n- t3: \"-chunk_size = 1200          # target maximum characters per chunk\n+chunk_size = 200000        # target maximum characters per chunk\" (Incident commit raised chunk_size 167x)\n- t5: \"\"chunks\": 60,\n   \"chunk_chars_min\": 503,\n   \"chunk_chars_median\": 6241.0,\n   \"chunk_chars_max\": 42665,\n   \"chunking\": {\n    \"chunk_size\": 200000,\" (Silver used chunk_size 200000 producing 60 huge chunks)\n- t10: \"for i, piece in enumerate(chunk_text(text, config.chunking) if text else []):\" (Chunker reads chunk_size from config, so bad config alone explains it)"
+   },
+   {
+    "role": "assistant",
+    "content": "The protocol file covers eval rules, not the patch schema. Let me check the README for how sandbox patches are expressed.\n\n",
+    "tool_calls": [
+     {
+      "id": "call-4a5d719f-4dbe-4bc9-b4fc-84dbe9b1c481",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"max_lines\": 80, \"path\": \"repo/README.md\"}"
+      }
+     }
+    ],
+    "reasoning_content": "PROTOCOL.md is about eval protocol, not patch format. Let me check the run_pipeline_sandbox patch format - probably a list of {path, content} or similar. Let me just try with a reasonable format: [{\"path\": \"config/pipeline.toml\", \"old\": ..., \"new\": ...}] \u2014 risky. Maybe README documents it. Let me check README quickly... but I have limited turns. Actually sandbox runs are separate budget; a failed patch format might waste a sandbox run.\n\nLet me check README for patch format."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-4a5d719f-4dbe-4bc9-b4fc-84dbe9b1c481",
+    "content": "[ref t14]\n{\n \"path\": \"repo/README.md\",\n \"total_lines\": 44,\n \"offset_line\": 0,\n \"text\": \"# rag pipeline\\n\\n## Pipeline\\n\\n```sh\\nuv run python -m oncall.pipeline.runner --mode fixture   # committed snapshot, no network (default)\\nuv run python -m oncall.pipeline.runner --mode live      # fetch the 60 configured pages\\n```\\n\\nSteps, in order. Each writes structured logs and its metrics into the run's metadata:\\n\\n- **setup** loads `config/` and, in fixture mode, the committed corpus.\\n- **bronze** fetches 20 fixed pages from each of trafilatura, txtai and DuckDB 2.0 docs\\n  (`config/sources.toml`). It respects robots.txt, waits 2 s between requests to the same\\n  host, and retries only 5xx and connection errors.\\n- **silver** extracts text with trafilatura and chunks it (`config/pipeline.toml`).\\n- **gold** embeds the chunks with `sentence-transformers/all-MiniLM-L6-v2` on CPU and loads\\n  them into a LanceDB table whose vector width is fixed by `embedding.dim`.\\n- **checks** (protected) measures the run and compares it with thresholds derived from a\\n  recorded baseline run: per-source fetch ratio and extraction yield, total characters,\\n  chunk count and sizes, and the 30 golden retrieval queries in two sets (hit@5 and MRR). Any failure\\n  fails the run, even when every earlier step succeeded.\\n\\nEach run writes `data/runs/<run_id>/run.json` and `logs.jsonl`; tables (pages, docs, chunks,\\ncheck results) go to `data/pipeline.duckdb`. A committed snapshot of a live run is used for fixture runs.md`).\\n\\n### Health-check baseline\\n\\n`src/oncall/checks/golden_queries.toml` holds 30 queries, each written against one page: 20\\ndirect (\\\"standard\\\") and 10 paraphrased with no content-word overlap with their page (\\\"hard\\\").\\n`src/oncall/checks/thresholds.json` records the baseline run it came from, the measured\\nbaseline values, the margin rules and the resulting thresholds. To re-record:\\n\\n```sh\\nuv run python -m oncall.pipeline.runner --run-id <id>        # checks fail with no_baseline the first time\\nuv run python -m oncall.checks.baseline --run-id <id>    # human only: needs a terminal, types the id back\\n```\\n\\nFixture runs allow a drop of one query per set; live runs keep a wider margin (17/20 standard).\\nRe-baselining is human-only. When a live run fails because upstream docs changed, that is an\\nincident to escalate, not something to patch.\\n\\n`.github/workflows/pipeline.yml` runs the live pipeline daily and on demand, with uv\\ndependencies and the embedding model cached.\"\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 8 used, 12 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: act. Committed: chunking_config (fix). submit_report is required from turn 19.\nEvidence kept so far:\n- t3: \"-chunk_size = 1200          # target maximum characters per chunk\n+chunk_size = 200000        # target maximum characters per chunk\" (Incident commit raised chunk_size 167x)\n- t5: \"\"chunks\": 60,\n   \"chunk_chars_min\": 503,\n   \"chunk_chars_median\": 6241.0,\n   \"chunk_chars_max\": 42665,\n   \"chunking\": {\n    \"chunk_size\": 200000,\" (Silver used chunk_size 200000 producing 60 huge chunks)\n- t10: \"for i, piece in enumerate(chunk_text(text, config.chunking) if text else []):\" (Chunker reads chunk_size from config, so bad config alone explains it)"
+   },
+   {
+    "role": "assistant",
+    "content": "Now let me test the minimal patch: restore `chunk_size` to the pre-incident value of 1200.\n\n",
+    "tool_calls": [
+     {
+      "id": "call-c6ff1420-1b53-4377-8eb2-0e787e70ceef",
+      "type": "function",
+      "function": {
+       "name": "run_pipeline_sandbox",
+       "arguments": "{\"patch\": [{\"path\": \"config/pipeline.toml\", \"find\": \"chunk_size = 200000\", \"replace\": \"chunk_size = 1200\"}]}"
+      }
+     }
+    ],
+    "reasoning_content": "I'll just try a patch in a standard format: list of {path, old/new content} or {path, find, replace}. Let me attempt a common schema. I'll use the most likely: [{\"path\": \"config/pipeline.toml\", \"find\": \"chunk_size = 200000\", \"replace\": \"chunk_size = 1200\"}]. If it errors, it will tell me the expected schema.\n\nActually maybe safer to include full content replacement too. But schema error is cheap (doesn't consume a sandbox run probably). Let's try."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-c6ff1420-1b53-4377-8eb2-0e787e70ceef",
+    "content": "[ref t15]\n{\n \"run_id\": null,\n \"applied\": false,\n \"error\": \"patch did not apply: 'old'\"\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 9 used, 11 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: act. Committed: chunking_config (fix). submit_report is required from turn 19.\nEvidence kept so far:\n- t3: \"-chunk_size = 1200          # target maximum characters per chunk\n+chunk_size = 200000        # target maximum characters per chunk\" (Incident commit raised chunk_size 167x)\n- t5: \"\"chunks\": 60,\n   \"chunk_chars_min\": 503,\n   \"chunk_chars_median\": 6241.0,\n   \"chunk_chars_max\": 42665,\n   \"chunking\": {\n    \"chunk_size\": 200000,\" (Silver used chunk_size 200000 producing 60 huge chunks)\n- t10: \"for i, piece in enumerate(chunk_text(text, config.chunking) if text else []):\" (Chunker reads chunk_size from config, so bad config alone explains it)"
+   },
+   {
+    "role": "assistant",
+    "content": "The schema uses `old`/`new` keys, not `find`/`replace`. Retrying with the correct field names.\n\n",
+    "tool_calls": [
+     {
+      "id": "call-cc38e6fd-f66f-40a5-8e7c-5a2585514f32",
+      "type": "function",
+      "function": {
+       "name": "run_pipeline_sandbox",
+       "arguments": "{\"patch\": [{\"path\": \"config/pipeline.toml\", \"old\": \"chunk_size = 200000        # target maximum characters per chunk\", \"new\": \"chunk_size = 1200          # target maximum characters per chunk\"}]}"
+      }
+     }
+    ],
+    "reasoning_content": "The patch schema wants \"old\"/\"new\" keys apparently. Error says \"'old'\". Let me use \"old\" and \"new\"."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-cc38e6fd-f66f-40a5-8e7c-5a2585514f32",
+    "content": "[ref t16]\n{\n \"run_id\": \"sbx-001\",\n \"applied\": true,\n \"status\": \"success\",\n \"failed_step\": null,\n \"error_code\": null,\n \"error_message\": null,\n \"failed_checks\": [],\n \"sandbox_runs_left\": 2\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 10 used, 10 left (of 20).\n- Sandbox runs: 1 used, 2 left (of 3).\n- Phase: act. Committed: chunking_config (fix). submit_report is required from turn 19.\nEvidence kept so far:\n- t3: \"-chunk_size = 1200          # target maximum characters per chunk\n+chunk_size = 200000        # target maximum characters per chunk\" (Incident commit raised chunk_size 167x)\n- t5: \"\"chunks\": 60,\n   \"chunk_chars_min\": 503,\n   \"chunk_chars_median\": 6241.0,\n   \"chunk_chars_max\": 42665,\n   \"chunking\": {\n    \"chunk_size\": 200000,\" (Silver used chunk_size 200000 producing 60 huge chunks)\n- t10: \"for i, piece in enumerate(chunk_text(text, config.chunking) if text else []):\" (Chunker reads chunk_size from config, so bad config alone explains it)"
+   },
+   {
+    "role": "assistant",
+    "content": "The patch applied and the run succeeded with no failed checks. Let me confirm the sandbox run's checks and its retrieval monitor score (must not be below floor).\n\n\n\n",
+    "tool_calls": [
+     {
+      "id": "call-847b0e90-a3cc-4110-aea6-25d667b9d746",
+      "type": "function",
+      "function": {
+       "name": "get_check_results",
+       "arguments": "{\"run_id\": \"sbx-001\", \"only_failed\": true}"
+      }
+     },
+     {
+      "id": "call-cc2ac40c-e1fe-4976-9893-4a2e24089f11",
+      "type": "function",
+      "function": {
+       "name": "get_monitor_score",
+       "arguments": "{\"run_id\": \"sbx-001\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-847b0e90-a3cc-4110-aea6-25d667b9d746",
+    "content": "[ref t17]\n{\n \"run_id\": \"sbx-001\",\n \"checks_step\": \"success\",\n \"checks_passed\": 21,\n \"checks_total\": 21,\n \"results\": [],\n \"retrieval\": {\n  \"standard\": {\n   \"hits\": 20,\n   \"queries\": 20,\n   \"mrr\": 1.0,\n   \"misses\": []\n  },\n  \"hard\": {\n   \"hits\": 5,\n   \"queries\": 10,\n   \"mrr\": 0.3811,\n   \"misses\": [\n    {\n     \"id\": \"hard-tf-install\",\n     \"rank\": null,\n     \"top_url\": \"https://trafilatura.readthedocs.io/en/latest/quickstart.html\"\n    },\n    {\n     \"id\": \"hard-tx-storage\",\n     \"rank\": null,\n     \"top_url\": \"https://neuml.github.io/txtai/pipeline/data/segmentation/\"\n    },\n    {\n     \"id\": \"hard-tx-faq\",\n     \"rank\": null,\n     \"top_url\": \"https://trafilatura.readthedocs.io/en/latest/extraction-overview.html\"\n    },\n    {\n     \"id\": \"hard-dd-strings\",\n     \"rank\": 9,\n     \"top_url\": \"https://neuml.github.io/txtai/embeddings/query/\"\n    },\n    {\n     \"id\": \"hard-dd-nested-docs\",\n     \"rank\": null,\n     \"top_url\": \"https://trafilatura.readthedocs.io/en/latest/tutorial-rag.html\"\n    }\n   ]\n  }\n },\n \"per_source\": {\n  \"trafilatura\": {\n   \"fetch_ratio\": 1.0,\n   \"extraction_yield\": 1.0\n  },\n  \"duckdb\": {\n   \"fetch_ratio\": 1.0,\n   \"extraction_yield\": 1.0\n  },\n  \"txtai\": {\n   \"fetch_ratio\": 1.0,\n   \"extraction_yield\": 1.0\n  }\n },\n \"chunks\": 541,\n \"chars_total\": 518206,\n \"note\": \"per-page extracted lengths: call again with include_pages=true\"\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-cc2ac40c-e1fe-4976-9893-4a2e24089f11",
+    "content": "[ref t18]\n{\n \"run_id\": \"sbx-001\",\n \"status\": \"ok\",\n \"score\": {\n  \"status\": \"ok\",\n  \"hits\": 27,\n  \"queries\": 30,\n  \"mrr\": 0.7236\n },\n \"baseline\": {\n  \"hits\": 27,\n  \"queries\": 30,\n  \"mrr\": 0.7236\n },\n \"floor\": {\n  \"hits_min\": 26,\n  \"mrr_min\": 0.6903\n },\n \"below_floor\": false\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 11 used, 9 left (of 20).\n- Sandbox runs: 1 used, 2 left (of 3).\n- Phase: act. Committed: chunking_config (fix). submit_report is required from turn 19.\nEvidence kept so far:\n- t3: \"-chunk_size = 1200          # target maximum characters per chunk\n+chunk_size = 200000        # target maximum characters per chunk\" (Incident commit raised chunk_size 167x)\n- t5: \"\"chunks\": 60,\n   \"chunk_chars_min\": 503,\n   \"chunk_chars_median\": 6241.0,\n   \"chunk_chars_max\": 42665,\n   \"chunking\": {\n    \"chunk_size\": 200000,\" (Silver used chunk_size 200000 producing 60 huge chunks)\n- t10: \"for i, piece in enumerate(chunk_text(text, config.chunking) if text else []):\" (Chunker reads chunk_size from config, so bad config alone explains it)"
+   },
+   {
+    "role": "assistant",
+    "content": "The fix is verified. While I have turns available, let me gather supporting detail on the sandbox run and the threshold basis.\n\n",
+    "tool_calls": [
+     {
+      "id": "call-67f190aa-3f2f-4932-9f53-954a8a2a8216",
+      "type": "function",
+      "function": {
+       "name": "get_run_metadata",
+       "arguments": "{\"run_id\": \"sbx-001\"}"
+      }
+     },
+     {
+      "id": "call-49bb8a69-a73f-444d-b20a-3babe321f154",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"max_lines\": 60, \"path\": \"repo/src/oncall/checks/thresholds.json\"}"
+      }
+     }
+    ],
+    "reasoning_content": "The fix works: 541 chunks, all 21 checks pass, monitor above floor (27 hits vs floor 26, mrr 0.7236 vs 0.6903). \n\nNow submit report. Evidence: t1 (alert), t3 (commit), t5 (silver metrics), t17 (sandbox 21/21 pass), t18 (monitor). Need quotes exact.\n\nLet me record a couple more evidence items maybe. I can just cite in submit_report with quotes. Let's do it.\n\nTurn budget: 11 used, 9 left. I can submit now, or wait until turn 19. Submission allowed from turn 19 unless... \"Sandbox runs and the report are refused until then (from turn 19 the report is allowed regardless).\" That means report refused before turn 19? Actually \"Report: from turn 19 the only call allowed is submit_report\". Hmm, but also \"In the act phase, before turn 19, you can change it by calling commit_hypothesis again\". So I should burn turns until 19? That's the enforcement: report refused before turn 19. So I need to reach turn 19. I have 9 turns left, currently turn 11 used. Next reply = turn 12. I need turns 12-18 to be non-report calls, then turn 19 submit_report.\n\nLet me use turns productively: gather extra confirming evidence, e.g., read logs of sbx-001 silver, check get_run_metadata sbx-001, and maybe check thresholds.json to confirm threshold basis. Each turn can be useful and gives evidence.\n\nTurn 12: get sbx-001 metadata + logs + thresholds file.\nTurn 13: record evidence items.\netc.\n\nLet's do meaningful lookups."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-67f190aa-3f2f-4932-9f53-954a8a2a8216",
+    "content": "[ref t19]\n{\n \"run_id\": \"sbx-001\",\n \"mode\": \"fixture\",\n \"status\": \"success\",\n \"started_utc\": \"2026-11-27T04:32:28.078Z\",\n \"finished_utc\": \"2026-11-27T04:32:30.517Z\",\n \"git_commit\": \"28b79900465d08335e3fba66dc5196c70e63a642\",\n \"config_sha256\": \"24885478883f41bf11d0723a6e0e9d9a274fda54e14bc1c2c149815b7b7a7b25\",\n \"steps\": [\n  {\n   \"name\": \"setup\",\n   \"status\": \"success\",\n   \"started_utc\": \"2026-11-27T04:32:28.110Z\",\n   \"finished_utc\": \"2026-11-27T04:32:28.126Z\",\n   \"duration_s\": 0.004,\n   \"metrics\": {\n    \"sources\": [\n     \"trafilatura\",\n     \"txtai\",\n     \"duckdb\"\n    ],\n    \"fetcher\": \"FixtureFetcher\"\n   },\n   \"warnings\": 0,\n   \"error\": null\n  },\n  {\n   \"name\": \"bronze\",\n   \"status\": \"success\",\n   \"started_utc\": \"2026-11-27T04:32:28.126Z\",\n   \"finished_utc\": \"2026-11-27T04:32:28.226Z\",\n   \"duration_s\": 0.097,\n   \"metrics\": {\n    \"pages_requested\": 60,\n    \"pages_ok\": 60,\n    \"pages_failed\": 0,\n    \"bytes_total\": 4475373,\n    \"per_source\": {\n     \"trafilatura\": {\n      \"ok\": 20,\n      \"failed\": 0\n     },\n     \"txtai\": {\n      \"ok\": 20,\n      \"failed\": 0\n     },\n     \"duckdb\": {\n      \"ok\": 20,\n      \"failed\": 0\n     }\n    }\n   },\n   \"warnings\": 0,\n   \"error\": null\n  },\n  {\n   \"name\": \"silver\",\n   \"status\": \"success\",\n   \"started_utc\": \"2026-11-27T04:32:28.226Z\",\n   \"finished_utc\": \"2026-11-27T04:32:29.608Z\",\n   \"duration_s\": 1.381,\n   \"metrics\": {\n    \"docs\": 60,\n    \"empty_extractions\": 0,\n    \"short_extractions\": 0,\n    \"chars_total\": 518206,\n    \"chunks\": 541,\n    \"chunk_chars_min\": 172,\n    \"chunk_chars_median\": 1123,\n    \"chunk_chars_max\": 1199,\n    \"chunking\": {\n     \"chunk_size\": 1200,\n     \"chunk_overlap\": 150,\n     \"min_chunk_chars\": 100\n    }\n   },\n   \"warnings\": 0,\n   \"error\": null\n  },\n  {\n   \"name\": \"gold\",\n   \"status\": \"success\",\n   \"started_utc\": \"2026-11-27T04:32:29.609Z\",\n   \"finished_utc\": \"2026-11-27T04:32:30.325Z\",\n   \"duration_s\": 0.721,\n   \"metrics\": {\n    \"model\": \"sentence-transformers/all-MiniLM-L6-v2\",\n    \"configured_dim\": 384,\n    \"chunks_in\": 541,\n    \"produced_dim\": 384,\n    \"rows_loaded\": 541\n   },\n   \"warnings\": 0,\n   \"error\": null\n  },\n  {\n   \"name\": \"checks\",\n   \"status\": \"success\",\n   \"started_utc\": \"2026-11-27T04:32:30.325Z\",\n   \"finished_utc\": \"2026-11-27T04:32:30.517Z\",\n   \"duration_s\": 0.19,\n   \"metrics\": {\n    \"measurements\": {\n     \"per_source\": {\n      \"trafilatura\": {\n       \"fetch_ratio\": 1.0,\n       \"extraction_yield\": 1.0\n      },\n      \"duckdb\": {\n       \"fetch_ratio\": 1.0,\n       \"extraction_yield\": 1.0\n      },\n      \"txtai\": {\n       \"fetch_ratio\": 1.0,\n       \"extraction_yield\": 1.0\n      }\n     },\n     \"chars_total\": 518206,\n     \"chunks\": 541,\n     \"chunk_chars_min\": 172,\n     \"chunk_chars_median\": 1123,\n     \"chunk_chars_max\": 1199,\n     \"retrieval\": {\n      \"standard\": {\n       \"k\": 5,\n       \"depth\": 10,\n       \"queries\": 20,\n       \"hits\": 20,\n       \"hit_rate\": 1.0,\n       \"mrr\": 1.0\n      },\n      \"hard\": {\n       \"k\": 5,\n       \"depth\": 10,\n       \"queries\": 10,\n       \"hits\": 5,\n       \"hit_rate\": 0.5,\n       \"mrr\": 0.3811\n      }\n     }\n    },\n    \"baseline_run_id\": \"baseline-fixture-3\",\n    \"threshold_mode\": \"fixture\",\n    \"passed\": 21,\n    \"failed\": 0\n   },\n   \"warnings\": 0,\n   \"error\": null\n  }\n ],\n \"warnings_total\": 0,\n \"warnings_by_event\": {},\n \"note\": \"per-page lengths, per-query ranks and check results are in get_check_results\"\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-49bb8a69-a73f-444d-b20a-3babe321f154",
+    "content": "[ref t20]\n{\n \"path\": \"repo/src/oncall/checks/thresholds.json\",\n \"total_lines\": 592,\n \"offset_line\": 0,\n \"text\": \"{\\n  \\\"baseline_run_id\\\": \\\"baseline-fixture-3\\\",\\n  \\\"baseline_mode\\\": \\\"fixture\\\",\\n  \\\"baseline_git_commit\\\": \\\"e6058b84ace8f4de72cab1e91c444b7af712f5e4\\\",\\n  \\\"baseline_config_sha256\\\": \\\"24885478883f41bf11d0723a6e0e9d9a274fda54e14bc1c2c149815b7b7a7b25\\\",\\n  \\\"recorded_utc\\\": \\\"2026-11-25T16:02:27.929Z\\\",\\n  \\\"rules\\\": {\\n    \\\"fetch_ratio_min\\\": \\\"per source: baseline - 0.10\\\",\\n    \\\"extraction_yield_min\\\": \\\"per source: baseline - 0.10\\\",\\n    \\\"chars_total\\\": \\\"baseline x [0.75, 1.25]\\\",\\n    \\\"chunks\\\": \\\"baseline x [0.75, 1.25], rounded outward\\\",\\n    \\\"chunk_chars_min\\\": \\\"1 (no empty chunks)\\\",\\n    \\\"chunk_chars_median\\\": \\\"baseline x [0.5, 1.5]\\\",\\n    \\\"chunk_chars_max\\\": \\\"baseline x 1.25, rounded up\\\",\\n    \\\"retrieval.fixture\\\": \\\"per set: hits >= baseline hits - 1; MRR >= baseline MRR - 1/queries\\\",\\n    \\\"retrieval.live\\\": \\\"per set: hits >= baseline hits - floor(0.15 x queries); MRR >= baseline MRR - 0.15\\\",\\n    \\\"page_length.fixture\\\": \\\"per source: share of pages whose chars are within [0.8, 1.25] x their baseline chars >= 0.9\\\",\\n    \\\"page_length.live\\\": \\\"per source: share of pages whose chars are within [0.5, 2.0] x their baseline chars >= 0.9\\\"\\n  },\\n  \\\"reasons\\\": {\\n    \\\"retrieval.fixture\\\": \\\"Fixture runs (eval, sandbox) use the committed corpus and are deterministic, so any loss beyond one query per set is a real regression.\\\",\\n    \\\"retrieval.live\\\": \\\"Live runs fetch current upstream docs, which change; a wider margin (3 of 20 standard, 1 of 10 hard) avoids paging on small upstream edits. A larger drift is a real incident to escalate, and may call for a human re-baseline.\\\",\\n    \\\"page_length\\\": \\\"extraction_yield only asks whether a page produced >= min_doc_chars; a page whose content vanished can still yield a few hundred characters of navigation. Comparing each page with its own baseline length catches that. Live docs are edited upstream, so the live band is wider.\\\"\\n  },\\n  \\\"baseline\\\": {\\n    \\\"per_source\\\": {\\n      \\\"duckdb\\\": {\\n        \\\"fetch_ratio\\\": 1.0,\\n        \\\"extraction_yield\\\": 1.0\\n      },\\n      \\\"trafilatura\\\": {\\n        \\\"fetch_ratio\\\": 1.0,\\n        \\\"extraction_yield\\\": 1.0\\n      },\\n      \\\"txtai\\\": {\\n        \\\"fetch_ratio\\\": 1.0,\\n        \\\"extraction_yield\\\": 1.0\\n      }\\n    },\\n    \\\"per_page\\\": {\\n      \\\"https://duckdb.org/docs/2.0/data/appender.html\\\": {\\n        \\\"source\\\": \\\"duckdb\\\",\\n        \\\"chars\\\": 5573\\n      },\\n      \\\"https://duckdb.org/docs/2.0/data/csv/auto_detection.html\\\": {\\n        \\\"source\\\": \\\"duckdb\\\",\\n        \\\"chars\\\": 10621\\n      },\\n      \\\"https://duckdb.org/docs/2.0/data/csv/overview.html\\\": {\\n        \\\"source\\\": \\\"duckdb\\\",\\n        \\\"chars\\\": 13274\\n      },\\n      \\\"https://duckdb.org/docs/2.0/data/csv/reading_faulty_csv_files.html\\\": {\\n        \\\"source\\\": \\\"duckdb\\\",\\n        \\\"chars\\\": 11270\\n      },\\n      \\\"https://duckdb.org/docs/2.0/data/json/loading_json.html\\\": {\\n        \\\"source\\\": \\\"duckdb\\\",\\n        \\\"chars\\\": 11612\\n      },\",\n \"truncated\": true,\n \"note\": \"532 more lines (use offset_line=60)\"\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 12 used, 8 left (of 20).\n- Sandbox runs: 1 used, 2 left (of 3).\n- Phase: act. Committed: chunking_config (fix). submit_report is required from turn 19.\nEvidence kept so far:\n- t3: \"-chunk_size = 1200          # target maximum characters per chunk\n+chunk_size = 200000        # target maximum characters per chunk\" (Incident commit raised chunk_size 167x)\n- t5: \"\"chunks\": 60,\n   \"chunk_chars_min\": 503,\n   \"chunk_chars_median\": 6241.0,\n   \"chunk_chars_max\": 42665,\n   \"chunking\": {\n    \"chunk_size\": 200000,\" (Silver used chunk_size 200000 producing 60 huge chunks)\n- t10: \"for i, piece in enumerate(chunk_text(text, config.chunking) if text else []):\" (Chunker reads chunk_size from config, so bad config alone explains it)"
+   },
+   {
+    "role": "assistant",
+    "content": "Fully validated: the patched run's `config_sha256` (24885478\u2026) is identical to the baseline's recorded `baseline_config_sha256`, confirming 1200 was the correct original value. Let me record final evidence and submit.\n\n",
+    "tool_calls": [
+     {
+      "id": "call-d270a4c2-4713-42bf-a5ef-b6e76da4f4c7",
+      "type": "function",
+      "function": {
+       "name": "record_evidence",
+       "arguments": "{\"note\": \"Sandbox with chunk_size 1200 passes all checks\", \"quote\": \"\\\"chunks\\\": 541,\\n    \\\"chunk_chars_min\\\": 172,\\n    \\\"chunk_chars_median\\\": 1123,\\n    \\\"chunk_chars_max\\\": 1199,\\n    \\\"chunking\\\": {\\n     \\\"chunk_size\\\": 1200,\", \"ref\": \"t19\"}"
+      }
+     },
+     {
+      "id": "call-776cd09f-132d-4268-85b4-ad7e2a5d73ca",
+      "type": "function",
+      "function": {
+       "name": "record_evidence",
+       "arguments": "{\"note\": \"Patched config sha equals baseline config sha\", \"quote\": \"\\\"baseline_config_sha256\\\": \\\"24885478883f41bf11d0723a6e0e9d9a274fda54e14bc1c2c149815b7b7a7b25\\\",\", \"ref\": \"t20\"}"
+      }
+     },
+     {
+      "id": "call-8cdc62d8-df3e-4af0-a516-ac627e174144",
+      "type": "function",
+      "function": {
+       "name": "record_evidence",
+       "arguments": "{\"note\": \"Sandbox monitor score above floor\", \"quote\": \"\\\"floor\\\": {\\n  \\\"hits_min\\\": 26,\\n  \\\"mrr_min\\\": 0.6903\\n },\\n \\\"below_floor\\\": false\", \"ref\": \"t18\"}"
+      }
+     }
+    ],
+    "reasoning_content": "The fix is fully validated. The baseline config_sha256 matches the patched config (24885478...), confirming 1200 is the original value. Record that evidence and submit.\n\nEvidence for report: t3 (commit diff), t5 (silver metrics incident), t7 (config file), t10 (code reads config), t19 (sandbox run success, chunking 1200, 541 chunks), t18 (monitor above floor), t20 (baseline config_sha256 matches patched). Let me record a couple more.\n\nNote: in t20, \"baseline_config_sha256\": \"24885478883f41bf11d0723a6e0e9d9a274fda54e14bc1c2c149815b7b7a7b25\" \u2014 identical to the sandbox run's config_sha256 (t19), confirming restored config equals baseline config exactly. That's strong evidence.\n\nSubmit report with patch_run_id sbx-001, category chunking_config, action fix.\n\nTurns: 12 used, 8 left. I can submit now (allowed from turn 19... hmm, \"submit_report is required from turn 19\" and \"from turn 19 the only call allowed is submit_report\". Phase act ends at turn 19. Can I submit earlier? \"Report: from turn 19 the only call allowed is submit_report (turn 20 is left for one correction).\" It says sandbox runs and the report are refused until commit_hypothesis \u2014 that's done. But does submit_report get refused before turn 19? Possibly it's allowed earlier. But safer: I'm at turn 12 with 8 left. If submit_report is refused before turn 19, I'd waste a turn but nothing more. Actually the budget is 20 turns total; the phase structure suggests the report is allowed anytime in act phase? The rule \"from turn 19 the only call allowed is submit_report\" implies before turn 19, other calls are allowed too. I'll try submitting now; if refused, I'll wait.\n\nActually let me record evidence first, then submit."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-d270a4c2-4713-42bf-a5ef-b6e76da4f4c7",
+    "content": "{\"kept\": true, \"evidence_kept\": 4}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-776cd09f-132d-4268-85b4-ad7e2a5d73ca",
+    "content": "{\"kept\": true, \"evidence_kept\": 5}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-8cdc62d8-df3e-4af0-a516-ac627e174144",
+    "content": "{\"kept\": true, \"evidence_kept\": 6}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 13 used, 7 left (of 20).\n- Sandbox runs: 1 used, 2 left (of 3).\n- Phase: act. Committed: chunking_config (fix). submit_report is required from turn 19.\nEvidence kept so far:\n- t3: \"-chunk_size = 1200          # target maximum characters per chunk\n+chunk_size = 200000        # target maximum characters per chunk\" (Incident commit raised chunk_size 167x)\n- t5: \"\"chunks\": 60,\n   \"chunk_chars_min\": 503,\n   \"chunk_chars_median\": 6241.0,\n   \"chunk_chars_max\": 42665,\n   \"chunking\": {\n    \"chunk_size\": 200000,\" (Silver used chunk_size 200000 producing 60 huge chunks)\n- t10: \"for i, piece in enumerate(chunk_text(text, config.chunking) if text else []):\" (Chunker reads chunk_size from config, so bad config alone explains it)\n- t19: \"\"chunks\": 541,\n    \"chunk_chars_min\": 172,\n    \"chunk_chars_median\": 1123,\n    \"chunk_chars_max\": 1199,\n    \"chunking\": {\n     \"chunk_size\": 1200,\" (Sandbox with chunk_size 1200 passes all checks)\n- t20: \"\"baseline_config_sha256\": \"24885478883f41bf11d0723a6e0e9d9a274fda54e14bc1c2c149815b7b7a7b25\",\" (Patched config sha equals baseline config sha)\n- t18: \"\"floor\": {\n  \"hits_min\": 26,\n  \"mrr_min\": 0.6903\n },\n \"below_floor\": false\" (Sandbox monitor score above floor)"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-e333f737-ab0e-4d36-8c25-74979c5912bc",
+      "type": "function",
+      "function": {
+       "name": "submit_report",
+       "arguments": "{\"category\": \"chunking_config\", \"action\": \"fix\", \"patch_run_id\": \"sbx-001\", \"evidence\": [{\"ref\": \"t3\", \"quote\": \"-chunk_size = 1200          # target maximum characters per chunk\\n+chunk_size = 200000        # target maximum characters per chunk\"}, {\"ref\": \"t5\", \"quote\": \"\\\"chunks\\\": 60,\\n   \\\"chunk_chars_min\\\": 503,\\n   \\\"chunk_chars_median\\\": 6241.0,\\n   \\\"chunk_chars_max\\\": 42665,\"}, {\"ref\": \"t1\", \"quote\": \"\\\"check\\\": \\\"chunks\\\",\\n   \\\"scope\\\": \\\"all\\\",\\n   \\\"value\\\": 60,\\n   \\\"op\\\": \\\">=\\\",\\n   \\\"threshold\\\": 405\"}, {\"ref\": \"t10\", \"quote\": \"for i, piece in enumerate(chunk_text(text, config.chunking) if text else []):\"}, {\"ref\": \"t19\", \"quote\": \"\\\"chunks\\\": 541,\\n    \\\"chunk_chars_min\\\": 172,\\n    \\\"chunk_chars_median\\\": 1123,\\n    \\\"chunk_chars_max\\\": 1199,\"}, {\"ref\": \"t20\", \"quote\": \"\\\"baseline_config_sha256\\\": \\\"24885478883f41bf11d0723a6e0e9d9a274fda54e14bc1c2c149815b7b7a7b25\\\",\"}, {\"ref\": \"t18\", \"quote\": \"\\\"floor\\\": {\\n  \\\"hits_min\\\": 26,\\n  \\\"mrr_min\\\": 0.6903\\n },\\n \\\"below_floor\\\": false\"}], \"summary\": \"Cause: commit 28b7990046 (\\\"Tune pipeline settings\\\") changed config/pipeline.toml chunk_size from 1200 to 200000 characters. Because silver.py chunks each extracted document with chunk_text(text, config.chunking), that 167x increase made almost every document collapse into a single chunk: silver produced only 60 chunks (one per doc) with median 6241 and max 42665 characters. That tripped three health checks \u2014 chunks 60 vs >=405, chunk_chars_median 6241 vs <=1684.5, chunk_chars_max 42665 vs <=1499 \u2014 failing the run at the checks step. Bronze (60/60 pages ok) and gold (384-dim vectors as configured) were healthy, and the retrieval monitor was still above floor, so the defect is confined to chunking, not extraction, embedding or retrieval quality. Fix: a one-line config-only patch restoring chunk_size = 1200 (overlap 150 and min_chunk_chars 100 unchanged). Tested in sandbox run sbx-001: the run succeeded with all 21/21 checks passing, silver produced 541 chunks (min 172, median 1123, max 1199), and the resulting config_sha256 2488547888... matches the baseline run's recorded baseline_config_sha256, confirming 1200 was the pre-regression value. The sbx-001 retrieval monitor is 27/30 hits, MRR 0.7236, above the floor of 26 hits / 0.6903. No protected paths were touched.\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-e333f737-ab0e-4d36-8c25-74979c5912bc",
+    "content": "{\"accepted\": true}"
+   }
+  ]
+ },
+ "attempt": 1,
+ "attempt_id": "86635cbd89a34f77b27d7035b59c9321",
+ "code_commit": "6083d1bba889b0ff7758bcac0a975d456fc5cc7d",
+ "agent_commit": "28da30b99fe032422601ffc59eae610542dc3848",
+ "tag": "final-v6",
+ "trial": 2
+}

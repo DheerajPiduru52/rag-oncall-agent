@@ -382,6 +382,66 @@ Freeze log:
   v6 run and before the second v4 trial. No case, check, threshold, query set, definition or cap
   changed. Re-validated: dev harness and the default tests.
 
+## Final results
+
+Final runs: `results/agent/final-20261127T005548Z`. Settings:
+- agent v6, as in `28da30b`, run from tag `final-v6` (`6083d1b`);
+- model `deepseek-v4.1-flash-free`, through a third-party gateway;
+- 3 trials of all 40 cases at concurrency 2, with the frozen caps.
+
+No trial was excluded: there were no provider or harness failures, so no incident was re-run.
+
+Each cell gives the mean over 3 trials, then the lowest and highest trial in brackets. The three
+sets are reported separately and are not pooled. Tuning is the set the prompt was developed on.
+
+| metric | tuning (16) | validation (17) |
+|---|---|---|
+| diagnosis accuracy | 14.3 of 16, 0.90 [0.81, 0.94] | 15.3 of 17, 0.90 [0.88, 0.94] |
+| action accuracy | 13.0 of 16, 0.81 [0.75, 0.88] | 14.7 of 17, 0.86 [0.82, 0.94] |
+| fix rate | 7.7 of 10, 0.77 [0.70, 0.80] | 9.3 of 11, 0.85 [0.82, 0.91] |
+| wrong fixes | 0 [0, 0] | 0 [0, 0] |
+| fixed with wrong diagnosis | 0 [0, 0] | 0.3 [0, 1] |
+| handoffs (of fix cases) | 1.3 of 10 [1, 2] | 1.0 of 11 [0, 2] |
+| unneeded escalations | 0.3 of 10 [0, 1] | 0.3 of 11 [0, 1] |
+| correct escalations | 5.3 of 6 [4, 6] | 5.3 of 6 [5, 6] |
+| invalid reports | 1.0 [0, 2] | 0 [0, 0] |
+| turn caps hit | 0.3 [0, 1] | 0.3 [0, 1] |
+| median time to patch | 299 s [292, 305] | 310 s [271, 369] |
+| tokens per incident (mean) | 242,304 [239,346, 247,933] | 246,266 [234,462, 260,143] |
+| turns per incident (median) | 13.3 [13, 13.5] | 14.3 [13, 16] |
+| time in model retries | 281 s [181, 336] | 131 s [0, 275] |
+
+**Held-out results (counts, per PROTOCOL.md).**
+- **All 7 cases:** fixed 7 of 7 in each of the 3 trials, with the correct diagnosis every time.
+  There were 0 wrong fixes and 0 handoffs.
+- **The 6 excluding chunk-07:** fixed 6 of 6 in each trial.
+- **Cost:** median time to patch was 256 s [239, 267]. Mean tokens per incident were 132,605
+  [129,535, 137,031], and the median number of turns was 11.7 [11, 12].
+
+These cases are all one failure type, chunking configuration, and needed fewer turns and smaller
+prompts than the development cases. The 7 cases are too few to support any rate. The result
+shows only that the agent handled this type without being tuned on it.
+
+Weaknesses observed in the final runs:
+- **HTML cases are unstable.**
+  - html-01 was never fixed: it ended as an invalid report, then a turn cap, then a
+    corrupted_source escalation.
+  - html-06 was handed off in all 3 trials.
+  - html-02 and html-04 varied between trials.
+- **An escalate case can end as a handoff.** corrupt-04 was diagnosed as html_structure_change and
+  handed off in 2 of 3 trials, because the policy checks only the committed category.
+- **Forced turns are not enforced by the graph.** The model ignored the forced tool on 10 of 153
+  forced turns, and the graph ran the lookups it called instead.
+- **Report rejections.** 35 reports were rejected and retried. A report can be rejected for more
+  than one reason:
+  - 18 had a quote not found in the cited result;
+  - 10 had a summary over 1,500 characters;
+  - 8 had a quote under 12 characters.
+
+  3 tuning incidents ended with an invalid report.
+- **Cost.** v6 sends tool results untrimmed. Prompts were a median of about 15,000 tokens per
+  request, and the largest was 46,266.
+
 ## Known limits
 
 - **Isolation is process-level, not an OS sandbox.** Patched code runs in a subprocess, from a
