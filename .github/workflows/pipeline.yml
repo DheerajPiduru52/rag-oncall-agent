@@ -1,8 +1,16 @@
 name: pipeline
 
 # Daily live run: fetch the 60 configured docs pages, extract, chunk, embed, load into
-# LanceDB, run the 20 golden queries and the protected health checks. The job fails when
-# any step or health check fails. Tests and evals run elsewhere, to save Actions minutes.
+# LanceDB, run the golden queries and the protected health checks. Tests and evals run
+# elsewhere, to save Actions minutes.
+#
+# Two outcomes, kept apart:
+# - The pipeline's result decides the job. A failed pipeline step or health check fails the
+#   job (and the run), and nothing below can mask it.
+# - Reporting (the job summary and the history line) can never fail a successful run. A
+#   reporting failure shows as a warning annotation and is recorded in the history file
+#   (summary_step), not as a failed run. Nov 25-27 2026 were marked failed by a summary bug
+#   while the pipeline succeeded: see results/pipeline/history.jsonl.
 
 on:
   schedule:
@@ -23,6 +31,9 @@ jobs:
     env:
       HF_HUB_DISABLE_TELEMETRY: "1"
       RUN_ID: gh-${{ github.run_id }}-${{ github.run_attempt }}
+    outputs:
+      pipeline: ${{ steps.pipeline.outcome }}
+      summary: ${{ steps.summary.outcome }}
     steps:
       - uses: actions/checkout@v7
 
@@ -44,14 +55,25 @@ jobs:
         run: uv sync --locked --no-dev
 
       - name: Run pipeline (live)
+        id: pipeline
         run: uv run --no-sync python -m oncall.pipeline.runner --mode live --run-id "$RUN_ID"
 
-      - name: Job summary
-        if: always()
+      - name: Job summary (reporting only, cannot fail the run)
+        id: summary
+        if: always() && steps.pipeline.outcome != 'skipped'
+        continue-on-error: true
         run: |
+          echo "**Pipeline result: ${{ steps.pipeline.outcome }}**" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
           if [ -f "data/runs/$RUN_ID/run.json" ]; then
             uv run --no-sync python -m oncall.pipeline.summary "data/runs/$RUN_ID/run.json" >> "$GITHUB_STEP_SUMMARY"
           fi
+
+      - name: Report a reporting failure
+        if: always() && steps.summary.outcome == 'failure'
+        run: |
+          echo "::warning title=Job summary failed::The job summary did not render. This does not change the pipeline result (${{ steps.pipeline.outcome }})."
+          echo "Job summary failed to render; the pipeline result above is unaffected." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload run record
         if: always()
@@ -61,5 +83,49 @@ jobs:
           path: |
             data/runs/${{ env.RUN_ID }}/run.json
             data/runs/${{ env.RUN_ID }}/logs.jsonl
-          if-no-files-found: error
-          retention-days: 14
+          if-no-files-found: warn
+          retention-days: 90
+
+  # Appends one line to results/pipeline/history.jsonl on main. The only job that can write, and
+  # it runs no pipeline code. It is reporting, so it cannot fail the run either (continue-on-error):
+  # a failure here shows as a failed "history" job with a warning, while the run keeps the
+  # pipeline's result. A push made with GITHUB_TOKEN starts no other workflow.
+  history:
+    needs: run
+    if: always() && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+
+      - name: Fetch this run's record (missing when the pipeline did not run)
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "${{ github.run_id }}" -n "run-gh-${{ github.run_id }}-${{ github.run_attempt }}" -D record
+
+      - name: Append to the history file and push
+        env:
+          PYTHONPATH: src   # oncall.pipeline.history needs only the standard library (runner python3 >= 3.11)
+        run: |
+          python3 -m oncall.pipeline.history append --run-json record/run.json \
+            --actions-run-id "${{ github.run_id }}" --event "${{ github.event_name }}" --commit "${{ github.sha }}" \
+            --pipeline-step "${{ needs.run.outputs.pipeline }}" --summary-step "${{ needs.run.outputs.summary }}" \
+            --job "${{ needs.run.result }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add results/pipeline/history.jsonl
+          git diff --cached --quiet && exit 0
+          git commit -q -m "Pipeline history: run ${{ github.run_id }} [skip ci]"
+          for i in 1 2 3; do
+            git push -q origin HEAD:main && exit 0
+            git pull -q --rebase origin main
+          done
+          echo "::warning title=History not recorded::Could not push the history line after 3 tries."
+          exit 1

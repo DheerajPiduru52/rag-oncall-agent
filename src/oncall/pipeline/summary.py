@@ -11,6 +11,16 @@ from pathlib import Path
 from typing import Any
 
 
+def _retrieval_sets(r: Any) -> list[tuple[str, dict[str, Any]]]:
+    """The golden-query scores per query set ({"standard": {...}, "hard": {...}}, since Day 4), or the
+    single flat score of Day 3 run records."""
+    if not isinstance(r, dict):
+        return []
+    if "k" in r:
+        return [("golden", r)]
+    return [(name, v) for name, v in r.items() if isinstance(v, dict) and "k" in v]
+
+
 def render(meta: dict[str, Any]) -> str:
     lines = [
         f"### Pipeline run `{meta['run_id']}`: **{meta['status']}**",
@@ -26,9 +36,9 @@ def render(meta: dict[str, Any]) -> str:
         if s.get("error"):
             note = f"`{s['error'].get('code')}` {s['error'].get('message', '')[:120]}"
         elif s["name"] == "checks" and "passed" in s.get("metrics", {}):
-            r = s["metrics"]["measurements"]["retrieval"]
-            note = (f"{s['metrics']['passed']} checks passed; golden hit@{r['k']} "
-                    f"{r['hits']}/{r['queries']}, MRR {r['mrr']}")
+            note = f"{s['metrics']['passed']} checks passed" + "".join(
+                f"; {name} hit@{r['k']} {r['hits']}/{r['queries']}, MRR {r['mrr']}"
+                for name, r in _retrieval_sets(s["metrics"].get("measurements", {}).get("retrieval")))
         duration = "" if s.get("duration_s") is None else f"{s['duration_s']:.1f}"
         lines.append(f"| {s['name']} | {s['status']} | {duration} | {note} |")
     return "\n".join(lines) + "\n"

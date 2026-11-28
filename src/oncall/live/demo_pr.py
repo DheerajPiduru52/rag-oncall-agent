@@ -247,9 +247,11 @@ def body(report: dict[str, Any], before: dict[str, Any], after: dict[str, Any], 
 
 {nl.join(plain_words(report, after, diff))}
 
-## Terms
+<details><summary><b>Terms used below</b> (gold step, sandbox run, retrieval monitor, MRR)</summary>
 
 {nl.join(glossary(after))}
+
+</details>
 
 ## Diagnosis
 

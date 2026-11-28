@@ -40,7 +40,7 @@ def test_description_states_demo_injected_agent_and_review():
 
 def test_plain_words_terms_plurals_and_separators():
     t = text()
-    plain = t.split("## In plain words", 1)[1].split("##", 1)[0]
+    plain = t.split("## In plain words", 1)[1].split("<details>", 1)[0]
     assert [ln.split(":**")[0] for ln in plain.strip().splitlines()] == \
         ["- **What broke", "- **What the agent changed", "- **How it was checked"]
     assert "changed 1 line in 1 file (`config/pipeline.toml`)" in plain and "all 9 health checks passed" in plain

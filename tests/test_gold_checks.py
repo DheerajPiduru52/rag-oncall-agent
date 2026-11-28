@@ -215,6 +215,28 @@ def test_summary_renders_a_run(tmp_path):
     assert "| checks |" in text and "| gold | success |" in text
 
 
+def test_summary_renders_a_real_live_run_record():
+    """The daily workflow's own record (Actions run 46035981108, 2026-11-27): every check passed, so
+    render() takes the retrieval branch the fixture test above never reaches (its checks fail)."""
+    import json
+
+    from oncall.pipeline.summary import render
+
+    meta = json.loads((REPO_ROOT / "tests" / "data" / "run_record_live_gh-46035981108-1.json").read_text("utf-8"))
+    text = render(meta)
+    assert "**success**" in text and "| checks | success |" in text
+    assert "21 checks passed; standard hit@5 20/20, MRR 0.975; hard hit@5 5/10, MRR 0.3694" in text
+
+
+def test_summary_renders_a_flat_day3_retrieval_score():
+    from oncall.pipeline.summary import render
+
+    meta = {"run_id": "r", "status": "success", "mode": "live", "steps": [
+        {"name": "checks", "status": "success",
+         "metrics": {"passed": 9, "measurements": {"retrieval": {"k": 5, "hits": 19, "queries": 20, "mrr": 0.9}}}}]}
+    assert "9 checks passed; golden hit@5 19/20, MRR 0.9" in render(meta)
+
+
 def test_workflow_and_protected_paths_exist():
     wf = (REPO_ROOT / ".github" / "workflows" / "pipeline.yml").read_text()
     assert "schedule:" in wf and "--mode live" in wf and "actions/cache" in wf and "enable-cache: true" in wf
