@@ -1,5 +1,7 @@
 # rag-oncall-agent
 
+[![daily pipeline](https://github.com/DheerajPiduru52/rag-oncall-agent/actions/workflows/pipeline.yml/badge.svg)](https://github.com/DheerajPiduru52/rag-oncall-agent/actions/workflows/pipeline.yml)
+
 > **This is a demo on my own pipeline.** The failures are injected on purpose by a harness in this repo, so the agent is tested against problems I designed. The full list of limits will be here by the final milestone.
 
 An on-call agent for a small RAG ingestion pipeline. A pipeline runs daily, a harness breaks it on purpose, and the agent diagnoses each failure. It then either proposes a tested fix as a pull request or escalates to a human. Evals, tracing and a CI gate measure how often it gets things right.
@@ -69,6 +71,41 @@ incident to escalate, not something to patch.
 
 `.github/workflows/pipeline.yml` runs the live pipeline daily and on demand, with uv
 dependencies and the embedding model cached.
+
+## Daily workflow and its history
+
+(A top-level section on purpose: incident sandboxes keep only the "Pipeline" section of this
+README, and this note describes the harness.)
+
+`.github/workflows/pipeline.yml` runs the pipeline live every day (cron 06:17 UTC; GitHub has
+started the scheduled runs late, around 17:00 UTC). The workflow keeps two results apart:
+- **The pipeline's result decides the job.** A failed step or health check fails the run, and
+  nothing after it can mask that.
+- **Reporting cannot fail a run.** The job summary is `continue-on-error`; if it breaks, the run
+  shows a warning annotation and keeps the pipeline's result.
+
+A separate `history` job appends one line per run to `results/pipeline/history.jsonl`. It records
+the date, the pipeline result, checks passed, the job result and, when they differ, the cause.
+That job is the only one with write permission, and it runs no pipeline code. Run records
+(`run.json`, `logs.jsonl`) are kept as artifacts for 90 days. The records of the runs before the
+history file existed are committed in `results/pipeline/runs/`.
+
+**2026-11-28 note: Nov 25-27 were marked failed, but the pipeline had succeeded.**
+- **What happened:** the scheduled runs of 2026-11-25, 26 and 27 were marked failed in Actions.
+  In all three, the pipeline and all 21 health checks succeeded. The *Job summary* step then
+  crashed with `KeyError: 'k'`, and at the time that failed the job.
+- **Cause:** `e6058b8` (Day 4) changed the checks' retrieval score from one result to one per
+  query set. `src/oncall/pipeline/summary.py` (Day 3, `c987444`) still read the old shape.
+- **Why the tests missed it:** the only summary test ran the pipeline with a stub embedder. Its
+  health checks fail, so `render()` took the error branch and never reached the retrieval line.
+- **Fix:** `f88ff94` corrected `summary.py`, with a test that renders the real 2026-11-27 run
+  record. It also made reporting non-fatal and added the history file.
+- **No effect on cases:** `summary.py` is not in `FROZEN.json`, and no pipeline file is. The
+  no-agent harness validation was re-run after the fix. Every case matched the previous
+  reports apart from timings: dev 33/33 (`validation-dev-20261128T015729Z`) and held-out 7/7
+  (`validation-heldout-20261128T020021Z`).
+- **History:** the history file shows those three days as they were: pipeline succeeded, job
+  failed.
 
 ## LLM measurements
 

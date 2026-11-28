@@ -46,8 +46,8 @@ def test_committed_history_keeps_nov_25_to_27_as_they_were():
         r = rows[day]
         assert (r["pipeline"], r["job"], r["summary_step"]) == ("success", "failure", "failure")
         assert r["checks_passed"] == r["checks_total"] == 21 and "KeyError" in r["cause"]
-    for r in read(HISTORY):  # every recorded run with a record has its record committed
-        if r["pipeline"] != "not run":
+    for r in read(HISTORY):  # runs backfilled before the history job existed have their records committed
+        if r["pipeline"] != "not run" and r["started_utc"] < "2026-11-28":
             assert (REPO_ROOT / "results" / "pipeline" / "runs" / f"run-gh-{r['actions_run_id']}-1.json").is_file()
 
 
