@@ -158,8 +158,8 @@ def build(d: dict) -> str:
     if not wrong_cases:
         wsub = f"No patch passed the visible checks and then failed {hv}."
     elif len(caught) == len(wrong_cases):
-        wsub = (f"caught by {hv}: the patch passed every visible check, then failed the {hb} the agent never "
-                f"sees ({e(where)}). Counted over all {sum(n_cases.values())} cases × {trials} trials.")
+        short = "; ".join(f"{'-'.join(c['case_id'].split('-')[:2])}, trial {c['trial']}" for c in caught)
+        wsub = f"caught by {hv}; {e(short)}. Counted over all {sum(n_cases.values())} cases × {trials} trials."
     else:
         wsub = f"{e(where)}. Counted over all {sum(n_cases.values())} cases × {trials} trials."
     swatch = '<span class="sw s-wrong" aria-hidden="true"></span> ' if wrong else ""

@@ -57,7 +57,7 @@ def test_design_pass_details():
     # every sideways-scrolling table can take keyboard focus
     assert page.count('class="scroll"') + page.count('class="card scroll"') == page.count('tabindex="0" role="region"')
     assert page.count('<table class="stack">') == 2  # the leak and the validation/tuning tables stack on phones
-    assert page.count('href="#terms"') >= 2
+    assert page.count('href="#terms"') >= 1
     assert "PROTOCOL.md</a>" in page.split('<nav class="jump"', 1)[1].split("</nav>", 1)[0]
     assert "docs/REPORT.md" in page.split('<nav class="jump"', 1)[1].split("</nav>", 1)[0]
     assert f'/tree/main/{d["final"].relative_to(mod.ROOT).as_posix()}"' in page  # footer paths are links
