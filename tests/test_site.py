@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 
 from oncall.config import REPO_ROOT
 
@@ -31,13 +32,41 @@ def test_first_screen_order_and_wrong_fix_wording():
     mod = build_module()
     d = mod.load()
     page = mod.build(d)
-    tiles = page.split('<div class="tiles">', 1)[1].split("</div></div></div>", 1)[0] + "</div></div>"
+    tiles = page.split('class="tiles"', 1)[1].split('<nav class="jump"', 1)[0]
     order = [tiles.find(x) for x in ("Validation fix rate", "Diagnosis accuracy", "Wrong fixes")]
     assert -1 not in order and order == sorted(order)
+    text = re.sub(r"<[^>]+>", "", tiles)
     wrong = [c for c in d["cases"] if c["outcome"] == "wrong_fix"]
+    assert f"{len(wrong)} in {len(d['cases']):,} runs" in text
     if wrong and all(c["verification"]["visible_passed"] and not c["verification"]["hidden"]["passed"] for c in wrong):
-        assert "caught by hidden verification" in page
+        assert "caught by hidden verification" in text
     assert page.index('id="limits"') < page.index('id="leak"') < page.index("Validation and tuning")
+
+
+def test_design_pass_details():
+    mod = build_module()
+    d = mod.load()
+    page = mod.build(d)
+    assert f"started {d['run']['started_utc'][:10]}" in page  # as-of date from the run's metadata
+    assert '<a class="skip" href="#results">' in page and 'id="results"' in page
+    assert "border-left: 4px" not in page  # no side-stripe on the tiles
+    for term in ("Hidden verification", "Held-back query set", "Turn cap", "chunk-07"):
+        assert re.search(rf"<dt[^>]*>{term}</dt>", page), term
+    assert 'href="#term-chunk-07"' in page and 'href="#term-turn-cap"' in page
+    assert page.count('href="#main">Back to top') >= 6
+    # every sideways-scrolling table can take keyboard focus
+    assert page.count('class="scroll"') + page.count('class="card scroll"') == page.count('tabindex="0" role="region"')
+    assert page.count('<table class="stack">') == 2  # the leak and the validation/tuning tables stack on phones
+    assert page.count('href="#terms"') >= 2
+    assert "PROTOCOL.md</a>" in page.split('<nav class="jump"', 1)[1].split("</nav>", 1)[0]
+    assert "docs/REPORT.md" in page.split('<nav class="jump"', 1)[1].split("</nav>", 1)[0]
+    assert f'/tree/main/{d["final"].relative_to(mod.ROOT).as_posix()}"' in page  # footer paths are links
+    held = page.split('id="heldout"', 1)[1].split("<h2", 1)[0]
+    for t, count in enumerate(d["summary"]["by_set"]["heldout"]["fix_rate"]["counts_per_trial"], 1):
+        assert f"<th scope=row>Trial {t}</th><td>{count}</td>" in held
+    # tuning, validation and held-out bars stay separate
+    types = page.split('id="types"', 1)[1].split('id="weak"', 1)[0]
+    assert types.index("Tuning set") < types.index("Validation set") < types.index("Held-out set")
 
 
 def test_leak_section_sets_clean_beside_superseded():

@@ -36,6 +36,7 @@ SEGMENT = {"fixed": "ok", "correct_escalation": "ok", "handoff": "handoff", "unn
            "invalid_output": "miss", "cap_reached": "miss", "wrong_fix": "wrong"}
 SEG_LABEL = {"ok": "Correct (fixed or rightly escalated)", "handoff": "Handed to a human",
              "miss": "Other miss (unneeded escalation, invalid report, turn cap)", "wrong": "Wrong fix"}
+TURN_CAP_LINK = '<a href="#term-turn-cap">turn cap</a>'
 OUTCOME_WORDS = {"fixed": "fixed", "correct_escalation": "escalated correctly", "handoff": "handed off",
                  "unneeded_escalation": "escalated (not needed)", "invalid_output": "invalid report",
                  "cap_reached": "turn cap", "wrong_fix": "WRONG FIX"}
@@ -48,6 +49,12 @@ def num(x: float | None, d: int = 1) -> str:
         return "–"
     s = f"{x:,.{d}f}"
     return s.rstrip("0").rstrip(".") if "." in s else s
+
+
+def HIDDEN_N() -> int:  # noqa: N802
+    """How many hidden verification queries exist (counted, never read into the page)."""
+    import tomllib
+    return len(tomllib.loads((ROOT / "eval" / "hidden_queries.toml").read_text(encoding="utf-8"))["queries"])
 
 
 def load() -> dict:
@@ -135,10 +142,10 @@ def build(d: dict) -> str:
         if c.get("incident_seconds") is not None:
             secs[c["split"]].append(c["incident_seconds"])
 
-    def tile(label: str, value: str, unit: str, sub: str, cls: str = "") -> str:
-        return (f'<div class="tile {cls}"><div class="tlabel">{e(label)}</div>'
+    def tile(label_html: str, value: str, unit: str, sub_html: str) -> str:
+        return (f'<div class="tile"><div class="tlabel">{label_html}</div>'
                 f'<div class="tvalue">{e(value)}<span class="tunit"> {e(unit)}</span></div>'
-                f'<div class="tsub">{e(sub)}</div></div>')
+                f'<div class="tsub">{sub_html}</div></div>')
 
     vf = count_metric(vfix)
     vd = count_metric(vdiag)
@@ -146,22 +153,24 @@ def build(d: dict) -> str:
     caught = [c for c in wrong_cases if (c.get("verification") or {}).get("visible_passed")
               and ((c.get("verification") or {}).get("hidden") or {}).get("passed") is False]
     where = "; ".join(f"{c['case_id']}, trial {c['trial']}" for c in wrong_cases)
+    hv = '<a href="#terms">hidden verification</a>'
+    hb = '<a href="#terms">held-back query set</a>'
     if not wrong_cases:
-        wsub = "No patch passed the visible checks and then failed hidden verification."
+        wsub = f"No patch passed the visible checks and then failed {hv}."
     elif len(caught) == len(wrong_cases):
-        wsub = (f"caught by hidden verification: the patch passed every visible check, then failed the held-back "
-                f"query set the agent never sees ({where}). Counted over all {sum(n_cases.values())} cases × "
-                f"{trials} trials.")
+        wsub = (f"caught by {hv}: the patch passed every visible check, then failed the {hb} the agent never "
+                f"sees ({e(where)}). Counted over all {sum(n_cases.values())} cases × {trials} trials.")
     else:
-        wsub = f"{where}. Counted over all {sum(n_cases.values())} cases × {trials} trials."
+        wsub = f"{e(where)}. Counted over all {sum(n_cases.values())} cases × {trials} trials."
+    swatch = '<span class="sw s-wrong" aria-hidden="true"></span> ' if wrong else ""
     tiles = "".join([
         tile("Validation fix rate", vf[0], vf[1],
-             f"{num(vfix['mean'] * 100, 0)}% mean of {trials} trials; per trial {vf[2]} of {vfix['n_per_trial'][0]}. "
-             f"Fix cases the agent repaired and verified."),
+             e(f"{num(vfix['mean'] * 100, 0)}% mean of {trials} trials; per trial {vf[2]} of "
+               f"{vfix['n_per_trial'][0]}. Fix cases the agent repaired and verified.")),
         tile("Diagnosis accuracy (validation)", vd[0], vd[1],
-             f"{num(vdiag['mean'] * 100, 0)}% mean; per trial {vd[2]} of {vdiag['n_per_trial'][0]}. "
-             f"Right failure category named."),
-        tile("Wrong fixes", str(wrong), f"in {n_inc:,} runs", wsub, "hero bad" if wrong else "hero"),
+             e(f"{num(vdiag['mean'] * 100, 0)}% mean; per trial {vd[2]} of {vdiag['n_per_trial'][0]}. "
+               f"Right failure category named.")),
+        tile(f"{swatch}Wrong fixes", str(wrong), f"in {n_inc:,} runs", wsub),
     ])
 
     limits = [
@@ -172,25 +181,28 @@ def build(d: dict) -> str:
         "Tuning is the set the prompt was developed on, so its numbers are optimistic. The agent was not run on the "
         "validation or held-out cases until the final runs. The held-out cases are a single failure type and are "
         "shown as counts only.",
-        "The agent was developed and selected on runs where the evaluation protocol was readable inside its "
-        "sandbox. The leak is fixed and the final evaluation was re-run clean, but tuning and selection were not "
-        "repeated. See \u201cEvaluation leak found and fixed\u201d below.",
+        ("The agent was developed and selected on runs where the evaluation protocol was readable inside its "
+         "sandbox. The leak is fixed and the final evaluation was re-run clean, but tuning and selection were not "
+         "repeated. See ", '<a href="#leak">\u201cEvaluation leak found and fixed\u201d</a>', " below."),
         f"One model ({run['model']}) through a third-party gateway. Other models were not measured.",
         "The agent never merges anything. A fix is a proposal for a human to review.",
         "Patched code runs in a separate process on a copy of the repo, not in a container or VM.",
     ]
 
     # ---- sets table
+    set_labels = (f"tuning ({n_cases['tuning']} cases)", f"validation ({n_cases['validation']} cases)")
+
     def row(label: str, key: str, note: str = "") -> str:
         cells = []
-        for st in (tun, val):
+        for st, lab in zip((tun, val), set_labels):
             m = st[key]
             if "mean_count" in m:
                 mc, of, rg = count_metric(m)
-                cells.append(f"<td><b>{mc}</b> {of}<br><span class=rng>{'range ' if '–' in rg else ''}{rg}</span></td>")
+                v = f"<b>{mc}</b> {of}<br><span class=rng>{'range ' if '–' in rg else ''}{rg}</span>"
             else:
                 rng = f"{num(m['min'])}–{num(m['max'])}" if m["min"] != m["max"] else f"{num(m['min'])} in every trial"
-                cells.append(f"<td><b>{num(m['mean'])}</b><br><span class=rng>{'range ' if '–' in rng else ''}{rng}</span></td>")
+                v = f"<b>{num(m['mean'])}</b><br><span class=rng>{'range ' if '–' in rng else ''}{rng}</span>"
+            cells.append(f'<td data-label="{e(lab)}"><span class=v>{v}</span></td>')
         return f"<tr><th scope=row>{e(label)}{(' <span class=note>' + e(note) + '</span>') if note else ''}</th>{''.join(cells)}</tr>"
 
     sets_rows = "".join([
@@ -204,26 +216,34 @@ def build(d: dict) -> str:
     ])
     invalid = {st: [sum(1 for c in cases if c["split"] == st and c["trial"] == t and c["outcome"] == "invalid_output")
                     for t in range(1, trials + 1)] for st in ("tuning", "validation")}
-    inv_cells = "".join(f"<td><b>{num(statistics.mean(v))}</b><br><span class=rng>range {min(v)}–{max(v)}</span></td>"
-                        for v in (invalid["tuning"], invalid["validation"]))
+    inv_cells = "".join(f'<td data-label="{e(lab)}"><span class=v><b>{num(statistics.mean(v))}</b><br>'
+                        f"<span class=rng>range {min(v)}–{max(v)}</span></span></td>"
+                        for v, lab in zip((invalid["tuning"], invalid["validation"]), set_labels))
     sets_rows += f"<tr><th scope=row>Invalid reports <span class=note>counted from the incident files</span></th>{inv_cells}</tr>"
 
     ho, ho6 = s["heldout"], s["heldout_excluding_chunk07"]
-    held = (f"<p><b>All {n_cases['heldout']} cases:</b> fixed {', '.join(ho['fix_rate']['counts_per_trial'])} "
-            f"(trials 1, 2, 3). Diagnosis right {', '.join(ho['diagnosis_accuracy']['counts_per_trial'])}. "
-            f"Wrong fixes {', '.join(ho['wrong_fix_rate']['counts_per_trial'])}.</p>"
-            f"<p><b>The {ho6['fix_rate']['n_per_trial'][0]} excluding chunk-07</b> (pre-registered): fixed "
-            f"{', '.join(ho6['fix_rate']['counts_per_trial'])}.</p>"
+    hrows_ho = "".join(
+        f"<tr><th scope=row>Trial {t + 1}</th><td>{e(ho['fix_rate']['counts_per_trial'][t])}</td>"
+        f"<td>{e(ho['diagnosis_accuracy']['counts_per_trial'][t])}</td>"
+        f"<td>{e(ho['wrong_fix_rate']['counts_per_trial'][t])}</td>"
+        f"<td>{e(ho6['fix_rate']['counts_per_trial'][t])}</td></tr>" for t in range(trials))
+    held = (f'<div class="scroll" tabindex="0" role="region" aria-label="Held-out counts"><table class="counts"><thead><tr><th>trial</th><th>fixed (all {n_cases["heldout"]})</th>'
+            f"<th>diagnosis right</th><th>wrong fixes</th>"
+            f'<th>fixed, excl. <a href="#term-chunk-07">chunk-07</a>*</th></tr></thead>'
+            f"<tbody>{hrows_ho}</tbody></table></div>"
+            f"<p class=muted>* The {ho6['fix_rate']['n_per_trial'][0]} cases other than "
+            f'<a href="#term-chunk-07">chunk-07</a>, a split '
+            f"pre-registered in PROTOCOL.md.</p>"
             f"<p class=muted>Too few cases, all of one failure type, to support a rate. It shows only that the agent "
             f"handled a type it was not tuned on.</p>")
 
     # ---- per-type bars
     type_html = []
-    for t in TYPE_ORDER:
-        if t not in by_type:
-            continue
-        for st in ("tuning", "validation", "heldout"):
-            cnt = by_type[t].get(st)
+    set_head = {"tuning": "Tuning set", "validation": "Validation set", "heldout": "Held-out set"}
+    for st in ("tuning", "validation", "heldout"):
+        type_html.append(f'<h3 class="sethead">{set_head[st]}</h3>')
+        for t in TYPE_ORDER:
+            cnt = by_type.get(t, {}).get(st)
             if not cnt:
                 continue
             total = sum(cnt.values())
@@ -239,11 +259,13 @@ def build(d: dict) -> str:
                 f'{ncase} case{"s" if ncase != 1 else ""} × {trials}</span></div>'
                 f'<div class="bar" role="img" aria-label="{e(words)}">{segs}</div>'
                 f'<div class="twords">{e(words)} of {total}</div></div>')
-    legend = "".join(f'<span class="lg"><span class="sw s-{k}"></span>{e(v)}</span>' for k, v in SEG_LABEL.items())
+    legend = "".join(f'<span class="lg"><span class="sw s-{k}"></span>{e(v).replace("turn cap", TURN_CAP_LINK)}</span>'
+                     for k, v in SEG_LABEL.items())
 
     weak_rows = "".join(
         f"<tr><td><code>{e(cid)}</code></td><td>{e(meta_case[cid]['split'])}</td>"
-        f"<td>{e(' · '.join(OUTCOME_WORDS.get(o, o) for o in outs))}</td></tr>" for cid, outs in weak)
+        f"<td>{e(' · '.join(OUTCOME_WORDS.get(o, o) for o in outs)).replace('turn cap', TURN_CAP_LINK)}</td></tr>"
+        for cid, outs in weak)
 
     # ---- cost
     def cost_row(st: str, label: str) -> str:
@@ -291,21 +313,26 @@ def build(d: dict) -> str:
         def signed(x: float) -> str:
             return ("+" if x > 0 else "") + num(x)
 
+        heads = (f"clean ({run['tag']})", f"superseded ({old['run']['tag']})", "change in mean")
+
+        def lrow(label: str, a: str, b: str, c: str) -> str:
+            cells = "".join(f'<td data-label="{e(h)}"><span class=v>{v}</span></td>' if v else '<td class="empty"></td>'
+                            for h, v in zip(heads, (a, b, c)))
+            return f"<tr><th scope=row>{e(label)}</th>{cells}</tr>"
+
         lrows = []
         for label, st, key in (("Validation fix rate", "validation", "fix_rate"),
                                ("Validation diagnosis accuracy", "validation", "diagnosis_accuracy"),
                                ("Tuning fix rate", "tuning", "fix_rate"),
                                ("Tuning diagnosis accuracy", "tuning", "diagnosis_accuracy")):
             diff = s[st][key]["mean_count"] - so[st][key]["mean_count"]
-            lrows.append(f"<tr><th scope=row>{e(label)}</th><td>{cm(s[st][key])}</td><td>{cm(so[st][key])}</td>"
-                         f"<td>{signed(diff)}</td></tr>")
-        lrows.append(f"<tr><th scope=row>Wrong fixes, all runs</th><td><b>{wrong}</b> in {n_inc:,}</td>"
-                     f"<td><b>{wrong_old}</b> in {len(old['cases']):,}</td><td>{signed(wrong - wrong_old)}</td></tr>")
-        lrows.append(f"<tr><th scope=row>Held-out fixed, trials 1, 2, 3</th>"
-                     f"<td>{e(', '.join(s['heldout']['fix_rate']['counts_per_trial']))}</td>"
-                     f"<td>{e(', '.join(so['heldout']['fix_rate']['counts_per_trial']))}</td><td></td></tr>")
-        lrows.append(f"<tr><th scope=row>Incidents where the agent read PROTOCOL.md</th><td><b>{read_new}</b> of "
-                     f"{n_inc:,}</td><td><b>{read_old}</b> of {len(old['cases']):,}</td><td></td></tr>")
+            lrows.append(lrow(label, cm(s[st][key]), cm(so[st][key]), signed(diff)))
+        lrows.append(lrow("Wrong fixes, all runs", f"<b>{wrong}</b> in {n_inc:,}",
+                          f"<b>{wrong_old}</b> in {len(old['cases']):,}", signed(wrong - wrong_old)))
+        lrows.append(lrow("Held-out fixed, trials 1, 2, 3", e(", ".join(s["heldout"]["fix_rate"]["counts_per_trial"])),
+                          e(", ".join(so["heldout"]["fix_rate"]["counts_per_trial"])), ""))
+        lrows.append(lrow("Incidents where the agent read PROTOCOL.md", f"<b>{read_new}</b> of {n_inc:,}",
+                          f"<b>{read_old}</b> of {len(old['cases']):,}", ""))
         url = f"{REPO}/blob/main/PROTOCOL.md#{PROTOCOL_ANCHOR}"
         leak = (f'<h2 id="leak">Evaluation leak found and fixed</h2><div class="card">'
                 f"<p>In the first final run, the agent could read <code>PROTOCOL.md</code>, the evaluation protocol, "
@@ -314,8 +341,9 @@ def build(d: dict) -> str:
                 f"unchanged, was run again. The clean run is the headline whatever its numbers. The first run stays "
                 f'published, labelled superseded. <a href="{e(url)}">What leaked, how it was found, and the rules '
                 f"for the re-run</a>.</p>"
-                f'<div class="scroll"><table><thead><tr><th>metric</th><th>clean ({e(run["tag"])})</th>'
-                f'<th>superseded ({e(old["run"]["tag"])})</th><th>change in mean</th></tr></thead>'
+                f'<div class="scroll" tabindex="0" role="region" aria-label="Clean and superseded runs">'
+                f'<table class="stack"><thead><tr><th>metric</th><th>{e(heads[0])}</th>'
+                f"<th>{e(heads[1])}</th><th>{e(heads[2])}</th></tr></thead>"
                 f"<tbody>{''.join(lrows)}</tbody></table></div>"
                 f"<p class=muted>Means over {trials} trials, with the lowest and highest trial. The agent, prompt "
                 f"and graph are identical in both runs; only the sandbox changed.</p></div>")
@@ -335,18 +363,47 @@ def build(d: dict) -> str:
         postmortem("postmortem-html-01.md", "Postmortem: html-01", "the case the agent never fixed, trial by trial."),
         f'<a href="{REPO}/blob/main/PROTOCOL.md">PROTOCOL.md</a> – how the cases were split, tuned, frozen and scored.',
         f'<a href="{REPO}#readme">README</a> – how it works and how to reproduce every number here.',
+        f'<a href="{REPO}/blob/main/docs/REPORT.md">Full report</a> – every results table, the development '
+        f"history and the complete limits.",
     ]
 
-    built_from = f"<code>{e(d['final'].relative_to(ROOT).as_posix())}</code>"
+    def tree(path: Path) -> str:
+        rel = path.relative_to(ROOT).as_posix()
+        return f'<a href="{REPO}/tree/main/{e(rel)}"><code>{e(rel)}</code></a>'
+
+    built_from = tree(d["final"])
     if old:
-        built_from += f" and the superseded <code>{e(old['final'].relative_to(ROOT).as_posix())}</code>"
+        built_from += f" and the superseded {tree(old['final'])}"
+    history_link = f'<a href="{REPO}/blob/main/results/pipeline/history.jsonl"><code>results/pipeline/history.jsonl</code></a>'
+    as_of = run["started_utc"][:10]
+    as_of_time = run["started_utc"][11:16]
+    max_turns = run["caps"]["max_turns"]
+    hidden_n = HIDDEN_N()
+    terms = (
+        f'<dt>Hidden verification</dt><dd>After the agent proposes a fix, the scorer runs a separate set of '
+        f"{hidden_n} search queries. A fix counts only if search quality on them stays within one query of the "
+        f"healthy baseline.</dd>"
+        f'<dt>Held-back query set</dt><dd>Those {hidden_n} queries. They are kept out of the agent\'s tools and '
+        f"sandbox in every form, so it cannot tune a patch to pass them.</dd>"
+        f'<dt id="term-turn-cap">Turn cap</dt><dd>The agent gets at most {max_turns} model turns per incident. An incident that '
+        f"reaches the limit without an accepted report ends as a turn cap: not fixed and not escalated.</dd>"
+        f'<dt id="term-chunk-07">chunk-07</dt><dd>One of the held-out cases. It changes the same piece of code as '
+        f"two validation cases, so held-out results are also reported without it, as the protocol set in "
+        f"advance.</dd>")
+    nav = " · ".join([
+        '<a href="#limits">Limits</a>', '<a href="#leak">Leak</a>', '<a href="#sets">Validation</a>',
+        '<a href="#heldout">Held-out</a>', '<a href="#types">Failure types</a>', '<a href="#pipeline">Pipeline</a>',
+        f'<a href="{REPO}/blob/main/PROTOCOL.md">PROTOCOL.md</a>',
+        f'<a href="{REPO}/blob/main/docs/REPORT.md">Full report</a>'])
     return TEMPLATE.format(
-        tiles=tiles, limits="".join(f"<li>{e(x)}</li>" for x in limits),
+        tiles=tiles, limits="".join(f"<li>{e(x)}</li>" if isinstance(x, str) else f"<li>{e(x[0])}{x[1]}{e(x[2])}</li>"
+                                    for x in limits),
         n_tun=n_cases["tuning"], n_val=n_cases["validation"], trials=trials, sets_rows=sets_rows, held=held,
         legend=legend, types="".join(type_html), weak_rows=weak_rows, cost_rows=cost_rows,
         hist_rows="".join(hrows), leak=leak, first=e(first), links="".join(f"<li>{x}</li>" for x in links),
         built_from=built_from, commit=e(run["code_commit"][:7]), tag=e(run["tag"]), model=e(run["model"]),
-        n_inc=f"{n_inc:,}")
+        n_inc=f"{n_inc:,}", terms=terms, nav=nav, as_of=e(as_of), as_of_time=e(as_of_time),
+        history_link=history_link, n_weak=len(weak))
 
 
 TEMPLATE = """<!doctype html>
@@ -383,8 +440,6 @@ a {{ color: var(--accent); }}
 .tiles {{ display: grid; grid-template-columns: 1fr; gap: 10px; }}
 @media (min-width: 640px) {{ .tiles {{ grid-template-columns: repeat(3, 1fr); }} }}
 .tile {{ background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }}
-.tile.hero {{ border-left: 4px solid var(--good); }}
-.tile.hero.bad {{ border-left-color: var(--crit); }}
 .tlabel {{ font-size: .8rem; text-transform: uppercase; letter-spacing: .04em; color: var(--ink-3); }}
 .tvalue {{ font-size: 2rem; font-weight: 700; line-height: 1.15; font-variant-numeric: tabular-nums; }}
 .tunit {{ font-size: .95rem; font-weight: 500; color: var(--ink-2); }}
@@ -399,13 +454,45 @@ th, td {{ text-align: left; vertical-align: top; padding: 8px 8px; border-bottom
 thead th {{ font-size: .78rem; text-transform: uppercase; letter-spacing: .04em; color: var(--ink-3); font-weight: 600; }}
 th[scope=row] {{ font-weight: 500; }}
 .rng, .note, .muted {{ color: var(--ink-3); font-size: .8rem; }}
+@media (max-width: 639px) {{ .rng, .note, .muted, .twords, .hnote, .legend {{ font-size: .85rem; }} }}
+p, li, dd, .tsub {{ text-wrap: pretty; }}
+.lede, .card > p, .limits li, dd, main > p.muted {{ max-width: 62ch; }}
+.skip {{ position: absolute; left: -9999px; top: 8px; background: var(--surface); padding: 8px 12px; border: 1px solid var(--line); border-radius: 3px; }}
+.skip:focus {{ left: 16px; }}
+h2[id], h3[id] {{ scroll-margin-top: 12px; }}
+.asof {{ font-size: .85rem; color: var(--ink-3); margin: -8px 0 14px; }}
+nav.jump {{ font-size: .9rem; margin: 12px 0 0; line-height: 2; }}
+@media (max-width: 639px) {{ nav.jump a {{ display: inline-block; min-height: 44px; line-height: 44px; padding: 0 2px; }} }}
+.scroll:focus-visible {{ outline: 2px solid var(--accent); outline-offset: 2px; }}
+p.top {{ margin: 18px 0 0; font-size: .85rem; }}
+@media (max-width: 639px) {{ p.top a {{ display: inline-block; min-height: 44px; line-height: 44px; }} }}
+dl.terms {{ margin: 0; }} dl.terms dt {{ font-weight: 600; font-size: .92rem; }} dl.terms dd {{ margin: 0 0 8px; font-size: .92rem; color: var(--ink-2); }}
+h3.sethead {{ font-size: .95rem; margin: 14px 0 2px; }} h3.sethead:first-child {{ margin-top: 0; }}
+.swipe {{ display: none; font-size: .85rem; color: var(--ink-3); margin: 0 0 6px; }}
+@media (max-width: 639px) {{
+  .swipe {{ display: block; }}
+  .swipe.narrow {{ display: none; }}
+  table.stack thead {{ display: none; }}
+  table.stack tr {{ display: block; padding: 8px 0; border-bottom: 1px solid var(--line); }}
+  table.stack th[scope=row] {{ display: block; padding: 0 0 4px; border: 0; }}
+  table.stack td {{ display: flex; justify-content: space-between; gap: 12px; padding: 2px 0; border: 0; }}
+  table.stack td::before {{ content: attr(data-label); color: var(--ink-3); font-size: .85rem; }}
+  table.stack td .v {{ text-align: right; }}
+  table.stack td.empty {{ display: none; }}
+}}
+@media (max-width: 379px) {{ .swipe.narrow {{ display: block; }} }}
+details.card > summary {{ cursor: pointer; color: var(--accent); }}
+details.card[open] > summary {{ margin-bottom: 8px; }}
 .note {{ display: block; }}
+.rng, table.counts td, table.counts th[scope=row] {{ white-space: nowrap; }}
 .trow {{ padding: 8px 0; border-bottom: 1px solid var(--line); }}
 .tname {{ font-size: .9rem; }}
 .bar {{ display: flex; gap: 2px; height: 14px; margin: 6px 0 4px; }}
 .seg {{ border-radius: 3px; min-width: 4px; }}
 .s-ok {{ background: var(--good); }} .s-handoff {{ background: var(--warn); }} .s-miss {{ background: var(--serious); }} .s-wrong {{ background: var(--crit); }}
+.s-handoff, .s-miss {{ outline: 1px solid var(--ink-3); outline-offset: -1px; }}
 .twords {{ font-size: .8rem; color: var(--ink-2); }}
+.legend .sw.s-handoff, .legend .sw.s-miss, .tlabel .sw {{ vertical-align: -1px; }}
 .legend {{ display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: .8rem; color: var(--ink-2); margin-bottom: 4px; }}
 .lg {{ display: inline-flex; align-items: center; gap: 6px; }} .sw {{ width: 12px; height: 12px; border-radius: 3px; display: inline-block; }}
 .st {{ font-weight: 600; }} .st.ok {{ color: var(--good-text); }} .st.bad {{ color: var(--crit-text); }} .st.na {{ color: var(--ink-3); }}
@@ -417,47 +504,61 @@ footer {{ margin-top: 36px; font-size: .8rem; color: var(--ink-3); }}
 </style>
 </head>
 <body>
-<main>
+<a class="skip" href="#results">Skip to the results</a>
+<main id="main">
 <h1>On-call agent scoreboard</h1>
-<p class="lede">An LLM agent that diagnoses failures injected into a small RAG ingestion pipeline, then proposes a tested fix for a human to review or escalates. These are its final results, {trials} trials per case, read from the committed results files.</p>
+<p class="lede">An LLM agent that diagnoses failures injected into a small RAG pipeline, then proposes a tested fix for human review or escalates.</p>
+<p class="asof">Final results, {trials} trials per case, read from the committed results files. As of the run started {as_of} at {as_of_time} UTC.</p>
 
-<div class="tiles">{tiles}</div>
+<div class="tiles" id="results">{tiles}</div>
+
+<nav class="jump" aria-label="On this page">{nav}</nav>
 
 <section class="limits" aria-labelledby="limits"><h2 id="limits">Limits, in plain words</h2><ul>{limits}</ul></section>
 
-{leak}
+<section class="limits" aria-labelledby="terms"><h2 id="terms">Terms</h2><dl class="terms">{terms}</dl></section>
 
-<h2>Validation and tuning</h2>
+{leak}
+<p class="top"><a href="#main">Back to top</a></p>
+<h2 id="sets">Validation and tuning</h2>
 <p class="muted">Mean over {trials} trials, with the lowest and highest trial. The sets are reported separately and never pooled.</p>
-<div class="card scroll"><table>
+<div class="card scroll" tabindex="0" role="region" aria-label="Validation and tuning results"><table class="stack">
 <thead><tr><th>metric</th><th>tuning ({n_tun} cases)</th><th>validation ({n_val} cases)</th></tr></thead>
 <tbody>{sets_rows}</tbody></table></div>
 
-<h2>Held-out (counts only)</h2>
+<p class="top"><a href="#main">Back to top</a></p>
+<h2 id="heldout">Held-out (counts only)</h2>
 <div class="card">{held}</div>
 
-<h2>By failure type</h2>
+<p class="top"><a href="#main">Back to top</a></p>
+<h2 id="types">By failure type</h2>
 <div class="legend">{legend}</div>
 <div class="card">{types}</div>
-<h2>Cases not handled correctly in every trial</h2>
-<div class="card scroll"><table><thead><tr><th>case</th><th>set</th><th>trials 1 · 2 · 3</th></tr></thead><tbody>{weak_rows}</tbody></table></div>
+<p class="top"><a href="#main">Back to top</a></p>
+<h2 id="weak">Cases not handled correctly in every trial</h2>
+<details class="card"><summary>Show the {n_weak} cases</summary><div class="scroll" tabindex="0" role="region" aria-label="Cases not handled correctly"><table><thead><tr><th>case</th><th>set</th><th>trials 1 · 2 · 3</th></tr></thead><tbody>{weak_rows}</tbody></table></div></details>
 
-<h2>Tokens and time per incident</h2>
+<p class="top"><a href="#main">Back to top</a></p>
+<h2 id="cost">Tokens and time per incident</h2>
 <p class="muted">Tokens: mean of the per-trial means, and the median. Wall clock: median over every incident. Time to patch: the median per trial, averaged, with its range.</p>
-<div class="card scroll"><table>
+<details class="card"><summary>Show the table</summary><p class="swipe">Swipe sideways to see every column.</p><div class="scroll" tabindex="0" role="region" aria-label="Tokens and time per incident"><table>
 <thead><tr><th>set</th><th>tokens per incident</th><th>time per incident</th><th>time to patch</th></tr></thead>
-<tbody>{cost_rows}</tbody></table></div>
+<tbody>{cost_rows}</tbody></table></div></details>
 
-<h2>Daily pipeline</h2>
+<p class="top"><a href="#main">Back to top</a></p>
+<h2 id="pipeline">Daily pipeline</h2>
 <p class="muted">Every run of the daily live workflow since the first scheduled run on {first}, newest first. The pipeline's result and the job's result are shown separately.</p>
-<div class="card scroll"><table>
+<p class="swipe narrow">Swipe sideways to see every column.</p>
+<div class="card scroll" tabindex="0" role="region" aria-label="Daily pipeline runs"><table>
 <thead><tr><th>date</th><th>pipeline</th><th>checks passed</th><th>job</th></tr></thead>
 <tbody>{hist_rows}</tbody></table></div>
 
+<p class="top"><a href="#main">Back to top</a></p>
 <h2>More</h2>
 <ul class="links">{links}</ul>
 
-<footer>Built from {built_from} (tag {tag}, commit {commit}, model {model}; {n_inc} incidents) and <code>results/pipeline/history.jsonl</code> by <code>site/build.py</code>.</footer>
+<footer><p>Built from {built_from} (tag {tag}, commit {commit}, model {model}; {n_inc} incidents) and {history_link} by <code>site/build.py</code>.</p>
+<p>By Dheeraj Piduru · <a href="https://dheerajpiduru.online">Portfolio</a> · <a href="https://www.linkedin.com/in/dheerajrahulreddypiduru/">LinkedIn</a> · <a href="https://github.com/DheerajPiduru52">GitHub</a></p></footer>
 </main>
 </body>
 </html>

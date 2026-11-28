@@ -23,6 +23,8 @@ colors:
   ink-muted-dark: "#9a9a9a"
   rule-dark: "#303030"
   link-blue-dark: "#7fb0ff"
+  outcome-correct-text-dark: "#53c556"
+  outcome-wrong-text-dark: "#ff8a80"
 typography:
   headline:
     fontFamily: "system-ui, -apple-system, Segoe UI, Roboto, sans-serif"
@@ -53,6 +55,23 @@ typography:
     fontFamily: "system-ui, -apple-system, Segoe UI, Roboto, sans-serif"
     fontSize: "0.8rem"
     fontWeight: 400
+  caption:
+    fontFamily: "system-ui, -apple-system, Segoe UI, Roboto, sans-serif"
+    fontSize: "0.85rem"
+    fontWeight: 400
+  table:
+    fontFamily: "system-ui, -apple-system, Segoe UI, Roboto, sans-serif"
+    fontSize: "0.9rem"
+    fontWeight: 400
+    fontFeature: "tnum"
+  list:
+    fontFamily: "system-ui, -apple-system, Segoe UI, Roboto, sans-serif"
+    fontSize: "0.92rem"
+    fontWeight: 400
+  unit:
+    fontFamily: "system-ui, -apple-system, Segoe UI, Roboto, sans-serif"
+    fontSize: "0.95rem"
+    fontWeight: 500
 rounded:
   segment: "3px"
   card: "10px"
@@ -122,8 +141,11 @@ A near-neutral palette, with one blue for links and a reserved four-step status 
 - **Handoff Amber** (`outcome-handoff`): handed to a human.
 - **Miss Orange** (`outcome-miss`): unneeded escalation, invalid report or turn cap.
 - **Wrong-fix Red** (`outcome-wrong`): wrong fix.
-- **Status text** (`outcome-correct-text`, `outcome-wrong-text`): the darker text versions, used
-  for the pipeline history's "succeeded" and "reported failed" labels.
+- **Status text** (`outcome-correct-text`, `outcome-wrong-text`, and their `-dark` versions): the
+  text versions, used for the pipeline history's "succeeded" and "reported failed" labels.
+
+The amber and orange segments carry a 1px muted-ink outline, so they stand at 3:1 against the card
+without relying on hue.
 
 ### Named Rules
 **The Outcomes-Only Rule.** Status colours mark outcomes and nothing else. They are never used for
@@ -142,11 +164,16 @@ and claims nothing.
 ### Hierarchy
 - **Headline** (700, 1.5rem, 1.25): the page title only.
 - **Title** (700, 1.15rem): section headings.
-- **Readout** (700, 2rem, 1.15, tabular figures): the three first-screen values. The unit follows
-  at 0.95rem, weight 500.
+- **Readout** (700, 2rem, 1.15, tabular figures): the three first-screen values, followed by a Unit.
 - **Body** (400, 1rem, 1.5): prose. Table cells use 0.9rem.
 - **Label** (0.8rem, uppercase, 0.04em tracking, muted ink): tile labels and table column heads.
-- **Small** (0.8rem, muted ink): ranges, notes and the footer.
+- **Small** (0.8rem, muted ink; 0.85rem below 640px): ranges, notes and the footer.
+- **Caption** (0.85rem): tile captions, the "as of" line and the swipe cue.
+- **Table** (0.9rem, tabular figures): table cells.
+- **List** (0.92rem): limits and term definitions.
+- **Unit** (500, 0.95rem): the unit after a readout value.
+
+Prose is capped at 62ch, and paragraphs use `text-wrap: pretty` to avoid single-word last lines.
 
 ### Named Rules
 **The Tabular Figures Rule.** Every number uses tabular figures, so columns of results line up.
@@ -162,18 +189,31 @@ and claims nothing.
   scrolls sideways.
 
 **Order of the page:**
-1. the title and one-sentence lede;
+1. a skip link (visible on focus), the title, a one-sentence lede, and one line giving the trials,
+   the source and the "as of" date;
 2. the three readout tiles;
-3. limits;
-4. the evaluation leak;
-5. validation and tuning;
-6. held-out;
-7. by failure type;
-8. weak cases;
-9. cost;
-10. daily pipeline;
-11. links;
-12. footer.
+3. a jump row of in-page links, plus PROTOCOL.md and the full report;
+4. limits;
+5. terms (one-line definitions, linked from the tiles and from later uses of "turn cap" and
+   "chunk-07");
+6. the evaluation leak;
+7. validation and tuning;
+8. held-out (a small table of counts);
+9. by failure type, grouped under tuning, validation and held-out subheads;
+10. weak cases (collapsed);
+11. cost (collapsed);
+12. daily pipeline;
+13. links;
+14. footer, with linked results paths and the attribution line.
+
+Wide tables sit in cards that scroll sideways. Each scrolling card is a focusable region
+(`tabindex="0"`, `role="region"`, an `aria-label`), so it scrolls with the arrow keys and shows a
+2px link-blue focus ring. A one-line "Swipe sideways" cue appears only at widths where that table
+overflows. The leak comparison table and the validation/tuning table stack on phones: one block per
+metric, with each run or set labelled, and the sets never merged.
+
+Below 640px, the jump-row links and the "Back to top" links (before each later section) are at least
+44px tall.
 
 ## Elevation & Depth
 
@@ -188,8 +228,7 @@ Flat. There are no shadows. Depth comes from tone alone: white cards on warm pap
 - **Outcome bar segments:** 3px corners, with a 2px gap between segments.
 - **Legend swatches:** 12px squares with 3px corners.
 
-Borders are 1px hairlines. The hero tile currently carries a 4px left border coloured by its
-outcome: green with no wrong fixes, red with any.
+Borders are 1px hairlines everywhere, the tiles included. No card carries a coloured side stripe.
 
 ## Components
 
@@ -201,7 +240,8 @@ outcome: green with no wrong fixes, red with any.
 - **Internal padding:** 12px top and bottom, 14px left and right.
 
 ### Readout tile
-A card holding one result:
+A card holding one result. The Wrong fixes label is preceded by the red legend swatch when the count
+is above zero, so the colour sits next to the words. The tile holds:
 - a label (uppercase, muted);
 - the value (Readout type), followed by its unit;
 - a caption in secondary ink that gives the mean, the per-trial range and what the number counts.

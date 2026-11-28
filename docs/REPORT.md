@@ -723,3 +723,9 @@ from a fork or a branch, never runs code with the model key. The job also checks
 branch itself. Only the step that calls the model receives the `LLM_*` secrets. The MCP server
 and the sandboxed pipeline are given no `LLM_*` variables or other keys. The workflow comment
 explains this, and `tests/test_smoke_gate.py` checks it.
+
+## Next steps
+
+- **Wire the agent to the daily run.** Today the daily workflow runs the pipeline and records its
+  history; it does not start the agent, and it does not run the retrieval monitor. Live mode has
+  been run once, by hand, for the demo pull request.
