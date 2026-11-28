@@ -82,3 +82,54 @@ a dated entry in the README's freeze log saying what changed and why.
 - **Tokens per incident:** mean, median, minimum and maximum total tokens. **Cost per incident**
   only from configured prices; if none are configured, it is reported as not computed.
 - **Time in model-request retries:** reported separately from model latency.
+
+## Contamination and the clean re-run (added 2026-11-28, before any clean run)
+
+**What leaked.** Incident sandboxes were built from a blocklist, and `PROTOCOL.md` was not on it.
+From tuning iteration 1 on, every incident repo contained this file, and the agent's `read_file`
+tool could open it. It told the agent the set sizes, the case-id naming, the held-out failure
+type, that chunk-07 "edits the same loop in `silver.py` as the development cases ret-05 and
+ret-07", every scoring rule, and that hidden verification exists. It held no per-incident label,
+reference fix or earlier patch, and the alert never names the case. The copied
+`protected_paths.txt` also named the harness, eval and monitor paths and said a patch touching them
+"is an automatic fail in scoring". `results/` and `tests/` were never in a sandbox.
+
+**How it was found.** On 2026-11-27, while checking whether the new scoreboard (`site/`) would be
+copied into sandboxes, the transcripts showed `read_file repo/PROTOCOL.md`. An audit of every agent
+run found 158 such reads:
+- every tuning iteration and both selection runs;
+- the CI smoke run, in 3 of its 4 incidents;
+- the final runs (tag `final-v6`), in 81 of 120 incidents: 29 of 48 tuning, 36 of 51 validation,
+  16 of 21 held-out.
+
+It was absent only in the two 4-case development runs of 2026-11-25. After reading it, the agent
+wrote scoring vocabulary in 49 incidents.
+
+**An example where it changed a scored result.** Validation case ret-05, final trial 1: *"The hint
+text in README: 'chunk-07 edits the same loop in silver.py as the development cases ret-05 and
+ret-07' … Our incident's commit edits the same loop … So this incident likely IS chunk-07 or
+similar."* The agent reported `chunking_config` instead of `retrieval_quality_drop`, a wrong
+diagnosis scored as fixed. In trials 2 and 3 (trial 3 without reading the file) it reported
+`retrieval_quality_drop`.
+
+**The fix.** Incident repos are now built from an allowlist: the pipeline runner's import closure,
+the checks' data files, `config/`, packaging, and three generated files (a pipeline-only README, a
+`protected_paths.txt` naming only paths present, `.env.example` without the LLM settings). The
+build refuses any other path, and scans every file and commit message for case ids, held-out and
+scoring terms and query wording. The case histories (noise commits, seeds, mutations) are
+unchanged.
+
+**Rules for the clean re-run.**
+- The agent is unchanged: prompt, graph, policy and caps are v6 exactly as in `28da30b`, and the
+  runner refuses to start if any agent file differs. No agent change is made between the
+  contaminated run and the clean run.
+- The protocol is unchanged otherwise: every case 3 times (16 tuning, 17 validation, 7 held-out),
+  concurrency 2, trials in order, resumable, results not opened between trials, infra and harness
+  errors re-run and listed, held-out reported as counts for all 7 and for the 6 excluding chunk-07.
+- **The clean run replaces the contaminated run as the headline, whatever the numbers are.** Both
+  are published. The contaminated run (`results/agent/final-20261127T005548Z`, tag `final-v6`) is
+  labelled superseded wherever it appears.
+- v6 was developed (tuning iterations 1 to 3) and selected (the v4/v6 selection runs) on runs
+  where `PROTOCOL.md` was readable. Tuning and selection were not repeated, so the choice of v6
+  may still reflect that exposure. The clean run measures the chosen agent without the leak; it
+  does not undo how the agent was chosen.

@@ -418,6 +418,20 @@ Freeze log:
   accuracy, then fewer tokens) and v6's handoff without a sandbox requirement, written before any
   v6 run and before the second v4 trial. No case, check, threshold, query set, definition or cap
   changed. Re-validated: dev harness and the default tests.
+- 2026-11-28: **contamination found; incident sandboxes rebuilt from an allowlist.** The agent
+  could read `PROTOCOL.md` inside incident sandboxes, and did so in 81 of the 120 final-run
+  incidents and in every tuning and selection run; details in PROTOCOL.md, "Contamination and the
+  clean re-run". `PROTOCOL.md` gains that dated section: what leaked, how it was found, the ret-05
+  example, and the rule that a clean re-run replaces the contaminated run as the headline whatever
+  the numbers, with no agent change in between.
+  - **Sandbox:** `src/oncall/harness/sandbox.py` (not a frozen file) now builds the incident repo
+    from an allowlist (`2387623`). It refuses any other path, and refuses files or commit messages
+    containing case ids, held-out or scoring terms or query wording.
+  - **What did not change:** no case, check, threshold, query set, category definition, cap,
+    prompt or graph.
+  - **Re-validated with the new sandbox:** dev 33/33 (`validation-dev-20261128T034958Z`) and
+    held-out 7/7 (`validation-heldout-20261128T035255Z`), with every case identical to the
+    previous reports apart from timings. The default tests pass too.
 
 ## Live mode (demo)
 
@@ -492,6 +506,11 @@ and the sandboxed pipeline are given no `LLM_*` variables or other keys. The wor
 explains this, and `tests/test_smoke_gate.py` checks it.
 
 ## Final results
+
+> **Superseded (2026-11-28).** These runs are contaminated: incident sandboxes contained
+> `PROTOCOL.md`, and the agent read it in 81 of 120 incidents. A clean re-run of the same agent
+> replaces them as the headline, whatever its numbers. See PROTOCOL.md, "Contamination and the
+> clean re-run". They stay published below, unchanged.
 
 Final runs: `results/agent/final-20261127T005548Z`. Settings:
 - agent v6, as in `28da30b`, run from tag `final-v6` (`6083d1b`);

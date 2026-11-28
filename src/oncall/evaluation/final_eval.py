@@ -14,9 +14,13 @@ time it does. agent_eval (dev tooling) still cannot select them.
   incidents and re-runs the rest.
 - An incident ended by the provider (infra_error) or by the harness (harness_error) is listed in
   the trial's excluded_attempts.jsonl and re-run; nothing else is re-run or dropped.
-- The run refuses to start unless HEAD carries the tag FINAL_TAG, the tracked tree is clean, and
-  nothing under src/ differs from AGENT_COMMIT except this file. Every result file records the
-  commit it ran on.
+- The run refuses to start unless HEAD carries the tag FINAL_TAG and the tracked tree is clean.
+  The agent (prompt, graph, policy and caps), its MCP server and the LLM client must be
+  byte-identical to AGENT_COMMIT. Everything else that builds, runs or scores an incident must be
+  identical to SUPERSEDED_COMMIT (the contaminated final runs) except the files in
+  ALLOWED_SINCE_SUPERSEDED. Every result file records the commit it ran on.
+- 2026-11-28: the clean re-run (PROTOCOL.md, "Contamination and the clean re-run"). The first
+  final runs, tagged final-v6, are superseded: incident sandboxes then contained PROTOCOL.md.
 - No summary is written while trials remain: per-trial summaries and the mean and range per
   metric, per set, are written after trial 3 (or with --report).
 """
@@ -51,10 +55,21 @@ from oncall.llm import LLMConfig, provider_label
 TRIALS = 3
 SETS = ("tuning", "validation", "heldout")
 AGENT_COMMIT = "28da30b99fe032422601ffc59eae610542dc3848"  # the agent declared final (prompt and graph v6)
-FINAL_TAG = "final-v6"
+FINAL_TAG = "final-v6-clean"
+SUPERSEDED_COMMIT = "6083d1bba889b0ff7758bcac0a975d456fc5cc7d"  # tag final-v6: the contaminated final runs
 HELDOUT_SUBSET_EXCLUDES = "chunk-07"  # edits the same loop as dev cases ret-05 and ret-07 (PROTOCOL.md)
 ROUNDS_PER_TRIAL = 3  # passes over a trial's unfinished incidents before the run stops for a resume
-ALLOWED_SRC_CHANGES = {"src/oncall/evaluation/final_eval.py"}
+AGENT_PATHS = ("src/oncall/agent", "src/oncall/mcp_server", "src/oncall/llm.py")
+# Paths that build, run or score an incident, held to the superseded run's code.
+SCORING_PATHS = ("src/oncall", "harness", "eval", "config", "protected_paths.txt", "pyproject.toml", "uv.lock")
+ALLOWED_SINCE_SUPERSEDED = {
+    "src/oncall/evaluation/final_eval.py",  # this file: the clean-run tag and these checks
+    "src/oncall/harness/sandbox.py",        # the fix: incident repos built from an allowlist
+    "src/oncall/pipeline/summary.py",       # job-summary KeyError fix (in incident repos; the pipeline never runs it)
+    "src/oncall/pipeline/history.py",       # daily-workflow history; not in incident repos
+    "src/oncall/harness/smoke.py", "src/oncall/evaluation/smoke_gate.py",  # CI gate; not used here
+    "src/oncall/live/__init__.py", "src/oncall/live/demo_pr.py",          # live demo; not used here
+}
 
 Entry = tuple[str, Case]  # (set, case)
 
@@ -81,12 +96,17 @@ def code_identity() -> dict[str, Any]:
         problems.append(f"untracked files under src/: {stray.split()}")
     if FINAL_TAG not in _git("tag", "--points-at", "HEAD").split():
         problems.append(f"HEAD is not tagged {FINAL_TAG}")
-    changed = set(_git("diff", "--name-only", AGENT_COMMIT, "HEAD", "--", "src").split())
-    if changed - ALLOWED_SRC_CHANGES:
-        problems.append(f"src/ differs from the final agent {AGENT_COMMIT[:7]}: {sorted(changed - ALLOWED_SRC_CHANGES)}")
+    agent_changed = _git("diff", "--name-only", AGENT_COMMIT, "HEAD", "--", *AGENT_PATHS).split()
+    if agent_changed:
+        problems.append(f"the agent differs from {AGENT_COMMIT[:7]}: {agent_changed}")
+    changed = set(_git("diff", "--name-only", SUPERSEDED_COMMIT, "HEAD", "--", *SCORING_PATHS).split())
+    if changed - ALLOWED_SINCE_SUPERSEDED:
+        problems.append(f"differs from the superseded run {SUPERSEDED_COMMIT[:7]}: "
+                        f"{sorted(changed - ALLOWED_SINCE_SUPERSEDED)}")
     if problems:
         raise SystemExit("refusing to start the final runs: " + "; ".join(problems))
-    return {"code_commit": head, "agent_commit": AGENT_COMMIT, "tag": FINAL_TAG}
+    return {"code_commit": head, "agent_commit": AGENT_COMMIT, "tag": FINAL_TAG,
+            "supersedes": {"tag": "final-v6", "code_commit": SUPERSEDED_COMMIT}}
 
 
 def trial_dir(run_dir: Path, trial: int) -> Path:

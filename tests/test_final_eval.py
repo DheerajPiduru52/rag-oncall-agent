@@ -123,3 +123,14 @@ def test_moving_to_the_log_survives_a_cut_off_file_and_a_repeat(tmp_path):
     assert [(r["outcome"], r.get("attempt_id")) for r in rows] == [
         ("unreadable_result_file", None), ("infra_error", "p1"), ("infra_error", "p2")]
     assert not list(tmp_path.glob("*.json"))
+
+
+def test_clean_run_identity_never_allows_an_agent_change():
+    assert fe.FINAL_TAG == "final-v6-clean" and fe.SUPERSEDED_COMMIT.startswith("6083d1b")
+    assert {"src/oncall/agent", "src/oncall/mcp_server", "src/oncall/llm.py"} <= set(fe.AGENT_PATHS)
+    for allowed in fe.ALLOWED_SINCE_SUPERSEDED:
+        assert not allowed.startswith(fe.AGENT_PATHS), allowed
+    assert "src/oncall/harness/sandbox.py" in fe.ALLOWED_SINCE_SUPERSEDED
+    assert not any(a.startswith(("src/oncall/evaluation/agent_eval", "src/oncall/evaluation/metrics",
+                                 "src/oncall/evaluation/hidden", "harness/", "eval/", "src/oncall/checks"))
+                   for a in fe.ALLOWED_SINCE_SUPERSEDED)  # scoring is the superseded run's
