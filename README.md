@@ -18,6 +18,14 @@ By Dheeraj Piduru · [Portfolio](https://dheerajpiduru.online) ·
 
 **What is evaluated:** 40 injected failures, 3 trials each.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/evaluated-dark.svg">
+  <img alt="What is evaluated: the harness injects a failure, which raises an alert; the agent investigates, commits a hypothesis, acts and reports, using MCP tools and a sandbox; the fix, escalation or handoff is scored, including hidden verification." src="docs/evaluated-light.svg">
+</picture>
+
+<details>
+<summary>Diagram as text (Mermaid)</summary>
+
 ```mermaid
 flowchart TB
   H["Harness injects<br/>a failure"] --> A["Alert"]
@@ -28,13 +36,25 @@ flowchart TB
   O --> SC["Scored, incl.<br/>hidden verification"]
 ```
 
+</details>
+
 **What runs daily**, on GitHub Actions. The agent is not connected to this run.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/daily-dark.svg">
+  <img alt="What runs daily: the pipeline run, its checks and the run history. Separately, and not connected to it: live mode, demonstrated once and started by hand, leading to a pull request and human review." src="docs/daily-light.svg">
+</picture>
+
+<details>
+<summary>Diagram as text (Mermaid)</summary>
 
 ```mermaid
 flowchart TB
   P["Pipeline run"] --> C["Checks"] --> R["Run history"]
   L["Live mode<br/>demonstrated once,<br/>started by hand"] -.-> PR["Pull request"] -.-> HR["Human review"]
 ```
+
+</details>
 
 ## Results
 
