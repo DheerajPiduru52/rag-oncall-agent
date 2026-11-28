@@ -1,0 +1,1 @@
+The formatting of this description was updated by the live-mode runner (plain-words summary, terms, merged duplicate quotes, commit-hash mapping, plurals and number formatting). The agent's text, its diagnosis and its evidence quotes, is unchanged.

@@ -102,12 +102,44 @@ def privacy_problems(text: str, forbidden: dict[str, list[str]]) -> list[str]:
 
 
 # ------------------------------------------------------------------ the description
+#
+# Everything here except the report's summary and quotes is runner text. The agent's text is
+# inserted verbatim. Runner prose is one line per paragraph: GitHub shows each newline in a
+# pull request description as a line break.
+
+LABEL = "demo"
+# Filled in at launch (the README and the scoreboard are not public yet).
+LINKS: dict[str, str | None] = {"README": None, "Scoreboard": None}
+
+# What broke, in plain words, for each category the runner can open a pull request for (fix only).
+PLAIN_BROKE = {
+    "embedding_dimension_mismatch": "A settings change made the search index expect numbers of a different size "
+                                    "than the model that turns text into numbers produces, so the pipeline stopped "
+                                    "before it built the index.",
+    "html_structure_change": "A change to how web pages are read made the pipeline pull the wrong text out of some "
+                             "pages, so search got worse.",
+    "chunking_config": "A change to how documents are cut into passages made search return the right page less "
+                       "often.",
+    "retrieval_quality_drop": "A change made search return the right page less often.",
+}
+
+
+def plural(n: int | None, word: str, many: str | None = None) -> str:
+    if n is None:
+        return f"unknown {many or word + 's'}"
+    return f"{n:,} {word if n == 1 else (many or word + 's')}"
+
+
+def _golden_settings() -> dict[str, Any]:
+    from oncall.checks.health import load_golden
+    return load_golden(REPO_ROOT)["settings"]
+
 
 def _fmt_checks(c: dict[str, Any]) -> str:
     if "checks_total" not in c:
         return f"no check results ({c.get('note') or c.get('status')})"
     failed = [r for r in c["results"] if not r["passed"]]
-    s = f"{c['checks_passed']} of {c['checks_total']} health checks passed"
+    s = f"{c['checks_passed']:,} of {plural(c['checks_total'], 'health check')} passed"
     if failed:
         s += "; failed: " + ", ".join(f"{r['check']} ({r['scope']}: {r['value']} {r['op']} {r['threshold']})"
                                       for r in failed)
@@ -118,8 +150,8 @@ def _fmt_monitor(m: dict[str, Any]) -> str:
     if m.get("status") != "ok":
         return f"not scored ({m.get('reason', 'unavailable')})"
     sc, base, floor = m["score"], m["baseline"], m.get("floor") or {}
-    return (f"{sc['hits']} of {sc['queries']} hits, MRR {sc['mrr']} (baseline {base.get('hits')} hits, "
-            f"MRR {base.get('mrr')}; alert below {floor.get('hits_min')} hits or MRR {floor.get('mrr_min')})")
+    return (f"{sc['hits']:,} of {sc['queries']:,} hits, MRR {sc['mrr']} (baseline {plural(base.get('hits'), 'hit')}, "
+            f"MRR {base.get('mrr')}; alert below {plural(floor.get('hits_min'), 'hit')} or MRR {floor.get('mrr_min')})")
 
 
 def _fmt_run(meta: dict[str, Any]) -> str:
@@ -129,15 +161,99 @@ def _fmt_run(meta: dict[str, Any]) -> str:
     return f"status {meta.get('status')}: step `{failed['name']}` failed with `{failed['error']['code']}`"
 
 
+def _diff_stats(diff: str) -> tuple[list[str], int, int]:
+    """Files, added and removed lines; only lines inside hunks count (a removed "--" line is a line)."""
+    files, plus, minus, in_hunk = [], 0, 0, False
+    for ln in diff.splitlines():
+        if ln.startswith("diff --git a/"):
+            files.append(ln.split()[2][2:])
+            in_hunk = False
+        elif ln.startswith("@@"):
+            in_hunk = True
+        elif in_hunk and ln.startswith("+"):
+            plus += 1
+        elif in_hunk and ln.startswith("-"):
+            minus += 1
+    return files, plus, minus
+
+
+def _patch_summary(diff: str) -> str:
+    files, plus, minus = _diff_stats(diff)
+    return (f"{plural(len(files), 'file')} changed ({', '.join(f'`{f}`' for f in files)}): "
+            f"{plural(plus, 'line')} added, {plural(minus, 'line')} removed.")
+
+
+def _code(text: str) -> str:
+    """Inline code that survives backticks inside the quote."""
+    text = " ".join(text.split("\n")).strip()
+    fence = "`" * (max((len(m) for m in re.findall(r"`+", text)), default=0) + 1)
+    pad = " " if text.startswith("`") or text.endswith("`") else ""
+    return f"{fence}{pad}{text}{pad}{fence}"
+
+
+def evidence_lines(evidence: list[dict[str, Any]]) -> list[str]:
+    """One line per distinct quote, listing every ref that cited it, in order of first appearance."""
+    refs: dict[str, list[str]] = {}
+    for e in evidence:
+        refs.setdefault(e["quote"].strip(), []).append(e["ref"])
+    return [f"- {_code(q)} ({', '.join(rs)})" for q, rs in refs.items()]
+
+
+def plain_words(report: dict[str, Any], after: dict[str, Any], diff: str) -> list[str]:
+    broke = PLAIN_BROKE.get(report["category"], "A change in the repository broke the pipeline.")
+    files, plus, minus = _diff_stats(diff)
+    what = (f"changed {plural(plus, 'line')}" if plus == minus else
+            f"added {plural(plus, 'line')} and removed {plural(minus, 'line')}")
+    changed = (f"It {what} in {plural(len(files), 'file')} ({', '.join(f'`{f}`' for f in files)}) "
+               f"and put the change up for review here.")
+    c, m = after["checks"], after["monitor"]
+    parts = ["the run finished", f"all {plural(c['checks_total'], 'health check')} passed"]
+    if m.get("status") == "ok":
+        sc, base = m["score"], m["baseline"]
+        same = sc["hits"] == base.get("hits") and sc["mrr"] == base.get("mrr")
+        parts.append(f"search found the expected page for {sc['hits']:,} of {sc['queries']:,} test searches, "
+                     f"{'the same as' if same else 'within the alert limits of'} the normal level")
+    joined = ", ".join(parts[:-1]) + ", and " + parts[-1] if len(parts) > 2 else " and ".join(parts)
+    verified = f"It ran the whole pipeline on a copy of the repository with the change: {joined}"
+    return [f"- **What broke:** {broke}", f"- **What the agent changed:** {changed}",
+            f"- **How it was checked:** {verified}."]
+
+
+def glossary(after: dict[str, Any]) -> list[str]:
+    g = _golden_settings()
+    n = after["monitor"].get("score", {}).get("queries")
+    searches = f"{n:,} fixed test searches" if n else "a fixed set of test searches"
+    return [
+        "- **Gold step:** the pipeline's last build step; it turns text passages into vectors (lists of numbers) "
+        "and loads them into the search index.",
+        "- **Sandbox run:** a run of the whole pipeline on a throwaway copy of the repository, with the agent's patch "
+        "applied, on a saved snapshot of the source pages.",
+        f"- **Retrieval monitor:** {searches} scored after a run; a hit means the expected page is in the top "
+        f"{g['k']} results.",
+        f"- **MRR (mean reciprocal rank):** 1 divided by the position of the expected page (1 if first, 0.5 if "
+        f"second, 0 if not in the top {g['depth']}), averaged over the test searches; 1.0 is perfect.",
+    ]
+
+
 def body(report: dict[str, Any], before: dict[str, Any], after: dict[str, Any], diff: str,
-         stats: dict[str, Any], demo_branch: str) -> str:
-    ev = "\n".join(f"- `{e['ref']}`: \"{e['quote'].strip()}\"".replace("\n", " ") for e in report["evidence"])
-    return f"""> **Demo, opened by the on-call agent, awaiting human review.** The failure fixed here was
-> **injected on purpose** into the demo branch `{demo_branch}` to demonstrate live mode. This is not a
-> production incident. The agent cannot merge, approve or close this pull request: a human decides.
-> This run is not part of any reported metric.
+         stats: dict[str, Any], demo_branch: str, hashes: dict[str, str]) -> str:
+    """hashes: {"sandbox": the injected commit in the agent's sandbox, "branch": the same change on GitHub}."""
+    tokens = (stats.get("tokens") or {}).get("total_tokens") or 0
+    links = " · ".join(f"[{k}]({v})" if v else f"{k}: link added at launch" for k, v in LINKS.items())
+    nl = "\n"
+    return f"""> **Demo, opened by the on-call agent, awaiting human review.** The failure fixed here was **injected on purpose** into the demo branch `{demo_branch}` to demonstrate live mode. This is not a production incident. The agent cannot merge, approve or close this pull request: a human decides. This run is not part of any reported metric.
+
+## In plain words
+
+{nl.join(plain_words(report, after, diff))}
+
+## Terms
+
+{nl.join(glossary(after))}
 
 ## Diagnosis
+
+The agent's report, verbatim.
 
 **Category:** `{report['category']}` · **Action:** `{report['action']}`
 
@@ -145,15 +261,13 @@ def body(report: dict[str, Any], before: dict[str, Any], after: dict[str, Any], 
 
 ## Evidence
 
-Quotes from tool results the agent read; each ref names the result it was checked against before the
-report was accepted.
+Quotes from tool results the agent read, verbatim (line breaks inside a quote are shown as spaces). The refs in parentheses name the results each quote was checked against before the report was accepted.
 
-{ev}
+{nl.join(evidence_lines(report['evidence']))}
 
 ## Sandbox result
 
-The patch was applied to a copy of the repository and the pipeline was run on the incident's fixture
-corpus (sandbox run `{report['patch_run_id']}`).
+The patch was applied to a copy of the repository and the pipeline was run on the incident's saved source pages (sandbox run `{report['patch_run_id']}`).
 
 | | before (incident run) | after (patched sandbox run) |
 |---|---|---|
@@ -169,22 +283,29 @@ corpus (sandbox run `{report['patch_run_id']}`).
 {diff.strip()}
 ```
 
+## Commit hashes (added by the runner)
+
+The agent worked in a sandbox copy of the repository with its own history, so its commit hashes differ from this repository's. The injected commit is `{hashes['sandbox']}` in the sandbox{" (the hash the agent's text cites)" if hashes['sandbox'] in report['summary'] else ""} and {hashes['branch']} on this branch: the same change.
+
 ---
-Opened automatically by the agent's live-mode runner after the report passed validation (prompt
-{stats.get('prompt_version')}, {stats.get('turns')} model turns, {stats.get('sandbox_runs')} sandbox
-run(s), {(stats.get('tokens') or {}).get('total_tokens')} tokens). Demo only, injected failure, awaiting
-human review.
+Opened automatically by the agent's live-mode runner after the report passed validation (prompt {stats.get('prompt_version')}, {plural(stats.get('turns') or 0, 'model turn')}, {plural(stats.get('sandbox_runs') or 0, 'sandbox run')}, {tokens:,} tokens). Demo only, injected failure, awaiting human review.
+
+{links}
 """
 
 
-def _patch_summary(diff: str) -> str:
-    files = re.findall(r"^diff --git a/(\S+)", diff, flags=re.M)
-    plus = sum(1 for ln in diff.splitlines() if ln.startswith("+") and not ln.startswith("+++"))
-    minus = sum(1 for ln in diff.splitlines() if ln.startswith("-") and not ln.startswith("---"))
-    return f"{len(files)} file(s) changed ({', '.join(f'`{f}`' for f in files)}): {plus} line(s) added, {minus} removed."
-
-
 # ------------------------------------------------------------------ the run
+
+TITLE = "[Demo] Agent fix for an injected pipeline failure: awaiting human review"
+
+
+def sandbox_commit(repo: Path) -> str:
+    """The injected commit in the incident sandbox's own history (found by its message)."""
+    rows = [ln.split(" ", 1) for ln in sh("git", "log", "--format=%h %s", "--abbrev=7", cwd=repo).splitlines()]
+    hits = [h for h, subject in rows if subject == INJECTION_MESSAGE]
+    assert len(hits) == 1, f"expected one injected commit in the sandbox history, found {len(hits)}"
+    return hits[0]
+
 
 def main() -> int:
     from oncall.agent.graph import Caps, session_record
@@ -219,6 +340,7 @@ def main() -> int:
         assert text.count(INJECTION["old"]) == 1, "the injection no longer matches main"
         target.write_text(text.replace(INJECTION["old"], INJECTION["new"]), encoding="utf-8", newline="\n")
         sh("git", "commit", "-q", "-am", INJECTION_MESSAGE, cwd=wt)
+        branch_hash = sh("git", "rev-parse", "--short=7", "HEAD", cwd=wt)
         sh("git", "push", "-q", "-u", "origin", demo_branch, cwd=wt)
 
         # 2. the incident: same main, same commit, in a sandbox outside the repo
@@ -227,6 +349,7 @@ def main() -> int:
                     reference_fix=(), expect_broken={}, verify={})
         cache = (REPO_ROOT / "data" / "cache").resolve()
         workdir = prepare_incident(case, DEFAULT_WORKROOT / f"live-{stamp}", cache / "pipeline")
+        sandbox_hash = sandbox_commit(workdir / "repo")  # read before the agent runs
         saved = {k: os.environ.pop(k) for k in TOKEN_VARS if k in os.environ}  # no token near the agent
         mark_agent_process()
         session = asyncio.run(run_incident(workdir, Caps(), model_caller(LLMConfig.from_env())))
@@ -268,10 +391,14 @@ def main() -> int:
         if refused:
             raise SystemExit(f"refusing: the patch touches {refused}")
         diff = sh("git", "diff", cwd=wt)
-        text = scrub(body(report, before, after, diff, record["stats"] | {"prompt_version": record["prompt_version"]},
-                          demo_branch))
-        title = "[Demo] Agent fix for an injected pipeline failure: awaiting human review"
-        problems = privacy_problems(title + "\n" + text, forbidden)
+        hashes = {"sandbox": sandbox_hash, "branch": branch_hash}
+        inputs = {"report": report, "before": before, "after": after, "diff": diff,
+                  "stats": record["stats"] | {"prompt_version": record["prompt_version"]},
+                  "demo_branch": demo_branch, "hashes": hashes}
+        (out / "render_inputs.json").write_text(scrub(json.dumps(inputs, indent=1, default=str)) + "\n",
+                                                encoding="utf-8", newline="\n")
+        text = scrub(body(**inputs))
+        problems = privacy_problems(TITLE + "\n" + text, forbidden)
         (out / "pr_body.md").write_text(text, encoding="utf-8", newline="\n")
         if problems:
             (out / "outcome.json").write_text(json.dumps({"pull_request": None, "privacy": problems}, indent=1) + "\n",
@@ -283,8 +410,13 @@ def main() -> int:
 
         # 4. the pull request: into the demo branch, never main; nothing merges, approves or closes it
         assert demo_branch != "main" and demo_branch.startswith("demo/")
-        url = sh("gh", "pr", "create", "--base", demo_branch, "--head", fix_branch, "--title", title,
-                 "--body-file", str(out / "pr_body.md"), cwd=wt)
+        labelled = subprocess.run(["gh", "label", "create", LABEL, "--color", "BFD4F2", "--description",
+                                   "Demo pull request opened by the live-mode runner"], cwd=wt, capture_output=True)
+        has_label = labelled.returncode == 0 or LABEL in sh("gh", "label", "list", "--json", "name", "--jq",
+                                                            ".[].name", cwd=wt).split()
+        label_args = ["--label", LABEL] if has_label else []  # the label is cosmetic: never block the PR on it
+        url = sh("gh", "pr", "create", "--base", demo_branch, "--head", fix_branch, "--title", TITLE,
+                 *label_args, "--body-file", str(out / "pr_body.md"), cwd=wt)
         (out / "outcome.json").write_text(json.dumps(
             {"pull_request": url, "base": demo_branch, "head": fix_branch, "injection": INJECTION,
              "privacy_scan": "passed", "not_a_metric": True}, indent=1) + "\n", encoding="utf-8", newline="\n")

@@ -9,7 +9,10 @@ from oncall.live import demo_pr
 
 REPORT = {"category": "embedding_dimension_mismatch", "action": "fix", "patch_run_id": "sbx-001",
           "summary": "The gold step failed: 384-dim vectors, table width 512.",
-          "evidence": [{"ref": "t1", "quote": "produced 384-dim vectors but the table schema (embedding.dim) is 512"}]}
+          "evidence": [{"ref": "t1", "quote": "produced 384-dim vectors but the table schema (embedding.dim) is 512"},
+                       {"ref": "t5", "quote": "dim = 512   # vector width"},
+                       {"ref": "t7", "quote": "produced 384-dim vectors but the table schema (embedding.dim) is 512"},
+                       {"ref": "t10", "quote": '"failed_checks": []'}]}
 RUN_FAIL = {"meta": {"status": "failed", "steps": [{"name": "gold", "status": "failed",
                                                      "error": {"code": "embedding_dimension_mismatch"}}]},
             "checks": {"status": "no check results", "note": "the run stopped before health checks"},
@@ -18,12 +21,13 @@ RUN_OK = {"meta": {"status": "success", "steps": [{"name": "checks", "status": "
           "checks": {"checks_passed": 9, "checks_total": 9, "results": []},
           "monitor": {"status": "ok", "score": {"hits": 27, "queries": 30, "mrr": 0.72},
                       "baseline": {"hits": 27, "mrr": 0.72}, "floor": {"hits_min": 26, "mrr_min": 0.69}}}
-DIFF = "diff --git a/config/pipeline.toml b/config/pipeline.toml\n--- a/x\n+++ b/x\n-dim = 512\n+dim = 384\n"
+DIFF = "diff --git a/config/pipeline.toml b/config/pipeline.toml\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-dim = 512\n+dim = 384\n"
 
 
 def text():
     return demo_pr.body(REPORT, RUN_FAIL, RUN_OK, DIFF, {"turns": 9, "sandbox_runs": 1, "prompt_version": "v6",
-                                                         "tokens": {"total_tokens": 1000}}, "demo/live-x")
+                                                         "tokens": {"total_tokens": 64805}}, "demo/live-x",
+                        {"sandbox": "2ff1cce", "branch": "68f2e44"})
 
 
 def test_description_states_demo_injected_agent_and_review():
@@ -31,8 +35,49 @@ def test_description_states_demo_injected_agent_and_review():
     for words in ("demo", "injected on purpose", "opened by the on-call agent", "awaiting human review",
                   "not part of any reported metric"):
         assert words in t
-    assert "`t1`" in t and "9 of 9 health checks passed" in t and "27 of 30 hits" in t
-    assert "1 file(s) changed" in t
+    assert "9 of 9 health checks passed" in t and "27 of 30 hits" in t
+
+
+def test_plain_words_terms_plurals_and_separators():
+    t = text()
+    plain = t.split("## In plain words", 1)[1].split("##", 1)[0]
+    assert [ln.split(":**")[0] for ln in plain.strip().splitlines()] == \
+        ["- **What broke", "- **What the agent changed", "- **How it was checked"]
+    assert "changed 1 line in 1 file (`config/pipeline.toml`)" in plain and "all 9 health checks passed" in plain
+    assert "27 of 30 test searches, the same as the normal level" in plain
+    for term in ("**Gold step:**", "**Sandbox run:**", "**Retrieval monitor:**", "**MRR (mean reciprocal rank):**"):
+        assert term in t
+    assert "1 file changed" in t and "1 line added, 1 line removed" in t
+    assert "9 model turns, 1 sandbox run, 64,805 tokens" in t
+    assert "(s)" not in t
+    assert demo_pr.plural(2, "file") == "2 files" and demo_pr.plural(1234, "token") == "1,234 tokens"
+
+
+def test_identical_quotes_merge_and_render_as_code():
+    ev = text().split("## Evidence", 1)[1].split("##", 1)[0]
+    assert "- `produced 384-dim vectors but the table schema (embedding.dim) is 512` (t1, t7)" in ev
+    assert '- `"failed_checks": []` (t10)' in ev and '""' not in ev
+    assert ev.count("produced 384-dim") == 1
+    assert demo_pr._code("a `b` c") == "``a `b` c``"
+
+
+def test_agent_text_is_verbatim_and_runner_prose_is_not_hard_wrapped():
+    t = text()
+    assert REPORT["summary"] in t
+    for e in REPORT["evidence"]:
+        assert e["quote"] in t
+    outside_code = re.sub(r"```.*?```", "", t, flags=re.S)
+    paragraphs = [p for p in outside_code.split("\n\n") if p.strip()]
+    for p in paragraphs:  # a paragraph spans several lines only as a list or a table
+        lines = p.strip().splitlines()
+        assert len(lines) == 1 or all(ln.startswith(("- ", "|")) for ln in lines) or lines[0] == "---", p
+
+
+def test_hash_mapping_section_and_footer_links():
+    t = text()
+    assert "## Commit hashes (added by the runner)" in t
+    assert "The injected commit is `2ff1cce` in the sandbox and 68f2e44 on this branch: the same change." in t
+    assert "README: link added at launch" in t and "Scoreboard: link added at launch" in t
 
 
 def test_description_passes_the_scan_and_the_scan_catches_leaks():
@@ -51,4 +96,12 @@ def test_runner_never_merges_approves_or_closes_and_targets_the_demo_branch():
     code = "\n".join(ln for ln in src.splitlines() if not ln.lstrip().startswith("#"))
     calls = re.findall(r'"gh",\s*"pr",\s*"(\w+)"', code)
     assert calls == ["create"]
+    assert '"--label", LABEL' in code and demo_pr.LABEL == "demo"
+    assert re.findall(r'"gh",\s*"label",\s*"(\w+)"', code) == ["create", "list"]  # no delete or edit
     assert '"--base", demo_branch' in code and "--approve" not in code and '"merge"' not in code
+
+
+def test_diff_counts_lines_inside_hunks_only():
+    d = "diff --git a/q.sql b/q.sql\n--- a/q.sql\n+++ b/q.sql\n@@ -1,2 +1,2 @@\n--- old comment\n+-- new comment\n"
+    assert demo_pr._diff_stats(d) == (["q.sql"], 1, 1)
+    assert demo_pr.plural(None, "hit") == "unknown hits"
