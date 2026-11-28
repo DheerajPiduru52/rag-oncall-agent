@@ -41,7 +41,9 @@ from oncall.harness.mutations import apply_edit, apply_upstream
 
 EXCLUDE_FROM_SANDBOX = ("eval/", "harness/", "src/oncall/harness/", "src/oncall/evaluation/", "src/oncall/monitor/",
                         "src/oncall/mcp_server/", "src/oncall/agent/", "tests/", "results/", "FROZEN.json",
-                        ".github/")  # workflows describe the harness
+                        ".github/",  # workflows describe the harness
+                        # design-tool files for the scoreboard: they describe the results and the audience
+                        "PRODUCT.md", "DESIGN.md", ".claude/", ".impeccable/")
 CORPUS = Path("harness") / "fixtures" / "corpus"
 DEFAULT_WORKROOT = Path(tempfile.gettempdir()) / "oncall-incidents"
 COMMIT_TIME = "10:00:00+00:00"  # every commit at the same time of day: timing is no tell
