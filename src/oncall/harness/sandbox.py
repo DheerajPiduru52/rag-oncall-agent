@@ -2,8 +2,8 @@
 
 Layout of a materialised incident (all under one work directory, by default in the system
 temp directory and outside this repo, named by an opaque id that does not reveal the case):
-    repo/       a copy of this repo without eval code, harness cases, tests or results, with
-                its own git history: a baseline commit, harmless commits (one changes code),
+    repo/       the pipeline only, built from an allowlist (sandbox_manifest: the pipeline's
+                code, config, packaging and three generated files), with its own git history: a baseline commit, harmless commits (one changes code),
                 and the case's mutation commit (if the case changes code or config), which is
                 not always the latest commit
     upstream/   the simulated web: a copy of the fixture corpus with the case's upstream
@@ -39,11 +39,29 @@ from oncall.config import REPO_ROOT, load_config
 from oncall.harness.cases import Case
 from oncall.harness.mutations import apply_edit, apply_upstream
 
-EXCLUDE_FROM_SANDBOX = ("eval/", "harness/", "src/oncall/harness/", "src/oncall/evaluation/", "src/oncall/monitor/",
-                        "src/oncall/mcp_server/", "src/oncall/agent/", "tests/", "results/", "FROZEN.json",
-                        ".github/",  # workflows describe the harness
-                        # design-tool files for the scoreboard: they describe the results and the audience
-                        "PRODUCT.md", "DESIGN.md", ".claude/", ".impeccable/")
+# What an incident repo contains: an allowlist, nothing else (2026-11-28; it replaced a blocklist
+# after PROTOCOL.md was found readable in incident sandboxes). Built from:
+# - the pipeline's code: the import closure of the pipeline runner, computed from the source;
+# - the data files the checks read at run time, and config/;
+# - the job-summary renderer (pipeline code, and a target of a harmless history commit);
+# - packaging files;
+# - generated files: a pipeline-only README, protected_paths.txt naming only paths present here,
+#   and .env.example without the LLM settings.
+# Anything else in this repo (PROTOCOL.md, docs, site, scripts, tests, results, tool files, new
+# files) never reaches an incident. materialise() checks the result against this list and scans
+# every file and commit message for case ids, held-out and scoring terms and query texts.
+PIPELINE_ENTRY = "oncall.pipeline.runner"
+SANDBOX_DATA_FILES = ("src/oncall/checks/golden_queries.toml", "src/oncall/checks/thresholds.json")
+SANDBOX_EXTRA_FILES = ("src/oncall/pipeline/summary.py",)
+SANDBOX_DIRS = ("config/",)
+SANDBOX_PACKAGING = ("pyproject.toml", "uv.lock", ".python-version")
+SANDBOX_GENERATED = ("README.md", "protected_paths.txt", ".env.example")
+
+
+class SandboxLeak(RuntimeError):
+    """An incident repo would contain a path or text outside what the on-call engineer should see."""
+
+
 CORPUS = Path("harness") / "fixtures" / "corpus"
 DEFAULT_WORKROOT = Path(tempfile.gettempdir()) / "oncall-incidents"
 COMMIT_TIME = "10:00:00+00:00"  # every commit at the same time of day: timing is no tell
@@ -148,29 +166,138 @@ def _git(repo: Path, *args: str, date: str | None = None) -> str:
     return out.stdout
 
 
-def _source_files(root: Path) -> list[str]:
-    out = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard"], cwd=root,
-                         capture_output=True, text=True, check=True).stdout.splitlines()
-    return sorted(f for f in out if (root / f).is_file() and not f.startswith(EXCLUDE_FROM_SANDBOX))
+def _module_file(root: Path, module: str) -> Path | None:
+    base = root / "src" / Path(*module.split("."))
+    for p in (base.with_suffix(".py"), base / "__init__.py"):
+        if p.is_file():
+            return p
+    return None
 
 
-def _sanitise(repo: Path) -> None:
-    """Remove text that describes the harness from files the agent will read."""
-    readme = repo / "README.md"
-    if readme.exists():
-        text = readme.read_text(encoding="utf-8")
-        # The incident repo gets a pipeline-only README: the "## Pipeline" section and nothing about
-        # the demo, the harness, the agent's tools or how it is scored.
-        start = text.find("\n## Pipeline")
-        body = text[start:].split("\n## ", 2)[1] if start >= 0 else ""
-        body = re.sub(r"`harness/fixtures/corpus/`[^.]*\.", "A committed snapshot of a live run is used for fixture runs.",
-                      body)
-        readme.write_text("# rag pipeline\n\n## " + body.rstrip() + "\n", encoding="utf-8", newline="\n")
-    pyproject = repo / "pyproject.toml"
-    if pyproject.exists():
-        lines = pyproject.read_text(encoding="utf-8").splitlines()
-        kept = [ln for ln in lines if "harness" not in ln.lower() and "heldout" not in ln.lower()]
-        pyproject.write_text("\n".join(kept) + "\n", encoding="utf-8", newline="\n")
+def pipeline_modules(root: Path = REPO_ROOT) -> list[str]:
+    """Repo-relative paths of every oncall module the pipeline runner imports, directly or not
+    (parent packages included), read from the source with ast."""
+    import ast
+
+    seen: set[Path] = set()
+    todo = [PIPELINE_ENTRY]
+    while todo:
+        module = todo.pop()
+        parts = module.split(".")
+        todo += [".".join(parts[:i]) for i in range(1, len(parts))]
+        path = _module_file(root, module)
+        if path is None or path in seen:
+            continue
+        seen.add(path)
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.ImportFrom) and node.module and node.module.split(".")[0] == "oncall":
+                todo += [node.module] + [f"{node.module}.{a.name}" for a in node.names]
+            elif isinstance(node, ast.Import):
+                todo += [a.name for a in node.names if a.name.split(".")[0] == "oncall"]
+    return sorted(p.relative_to(root).as_posix() for p in seen)
+
+
+def sandbox_manifest(root: Path = REPO_ROOT) -> list[str]:
+    """Every file an incident repo contains (before the case's history is written), copied or generated."""
+    copied = set(pipeline_modules(root)) | set(SANDBOX_DATA_FILES) | set(SANDBOX_EXTRA_FILES) | set(SANDBOX_PACKAGING)
+    for d in SANDBOX_DIRS:
+        copied |= {p.relative_to(root).as_posix() for p in (root / d).rglob("*") if p.is_file()
+                   and "__pycache__" not in p.parts}
+    return sorted(copied | set(SANDBOX_GENERATED))
+
+
+def _pipeline_readme(root: Path) -> str:
+    """The "## Pipeline" section of the README and nothing about the demo, the harness, the agent's
+    tools or how it is scored."""
+    text = (root / "README.md").read_text(encoding="utf-8")
+    start = text.find("\n## Pipeline")
+    body = text[start:].split("\n## ", 2)[1] if start >= 0 else ""
+    body = re.sub(r"`harness/fixtures/corpus/`[^.]*\.", "A committed snapshot of a live run is used for fixture runs.",
+                  body)
+    return "# rag pipeline\n\n## " + body.rstrip() + "\n"
+
+
+def _protected_paths(root: Path, present: set[str]) -> str:
+    """protected_paths.txt naming only protected paths that exist in the incident repo."""
+    keep = [p for p in protected_prefixes(root)
+            if any(f == p.rstrip("/") or f.startswith(p) for f in present)]
+    return ("# Paths a patch may never change. Enforced by the sandbox tool.\n"
+            "# One path prefix per line, relative to the repo root, forward slashes.\n" + "\n".join(keep) + "\n")
+
+
+def _env_example(root: Path) -> str:
+    """.env.example without the LLM settings (the pipeline uses none)."""
+    lines = (root / ".env.example").read_text(encoding="utf-8").splitlines()
+    kept = [ln for ln in lines if not re.search(r"LLM_|OpenAI|provider", ln)]
+    return "\n".join(kept).strip("\n") + "\n"
+
+
+def _pyproject(root: Path) -> str:
+    lines = (root / "pyproject.toml").read_text(encoding="utf-8").splitlines()
+    return "\n".join(ln for ln in lines if "harness" not in ln.lower() and "heldout" not in ln.lower()) + "\n"
+
+
+_CASE_ID = re.compile(r"\b(html|dim|ret|outage|corrupt|chunk)-0\d\b", re.I)
+_LEAK_TERMS = ("held-out", "heldout", "held out", "PROTOCOL.md", "FROZEN.json", "hidden_queries", "hidden_baseline",
+               "cases_heldout", "src/oncall/monitor", "eval/", "results/agent", "wrong fix", "wrong_fix",
+               "diagnosis accuracy", "fix rate", "reference_fix", "reference fix")
+
+
+def _leak_texts(root: Path) -> list[str]:
+    """The wording of the monitor and hidden queries, when the repo has them. (Their expected URLs
+    are the corpus pages, which the pipeline's own config lists, so they are not secret.)"""
+    import tomllib
+
+    out: list[str] = []
+    for f in (root / "src" / "oncall" / "monitor" / "queries.toml", root / "eval" / "hidden_queries.toml"):
+        if f.is_file():
+            out += [q["query"] for q in tomllib.loads(f.read_text(encoding="utf-8")).get("queries", [])
+                    if len(q.get("query", "")) >= 20]
+    return out
+
+
+def leak_problems(text: str, texts: list[str]) -> list[str]:
+    found = [f"case id {m.group(0)!r}" for m in _CASE_ID.finditer(text)]
+    low = text.lower()
+    found += [f"term {t!r}" for t in _LEAK_TERMS if re.search(r"(?<![a-z0-9])" + re.escape(t.lower()), low)]
+    found += [f"query text {t[:30]!r}" for t in texts if t.lower() in low]
+    return found
+
+
+def check_incident_repo(repo: Path, expected: set[str], root: Path = REPO_ROOT) -> None:
+    """Build-time guard: exactly the allowlisted files, and no leaking text in them or in the history."""
+    present = {p.relative_to(repo).as_posix() for p in repo.rglob("*")
+               if p.is_file() and ".git" not in p.relative_to(repo).parts}
+    extra, missing = present - expected, expected - present
+    if extra or missing:
+        raise SandboxLeak(f"incident repo differs from the allowlist: extra {sorted(extra)}, missing {sorted(missing)}")
+    texts = _leak_texts(root)
+    problems = []
+    for rel in sorted(present):
+        try:
+            body = (repo / rel).read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            continue
+        problems += [f"{rel}: {p}" for p in leak_problems(body, texts)]
+    if (repo / ".git").exists():
+        log = _git(repo, "log", "--format=%s%n%b")
+        problems += [f"commit message: {p}" for p in leak_problems(log, texts)]
+    if problems:
+        raise SandboxLeak("incident repo contains leaking text: " + "; ".join(problems[:10]))
+
+
+def _build_repo(repo: Path, root: Path) -> set[str]:
+    """Copy the allowlisted files and write the generated ones. Returns the expected file set."""
+    manifest = sandbox_manifest(root)
+    copied = [f for f in manifest if f not in SANDBOX_GENERATED]
+    for rel in copied:
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(root / rel, repo / rel)
+    (repo / "pyproject.toml").write_text(_pyproject(root), encoding="utf-8", newline="\n")
+    (repo / "README.md").write_text(_pipeline_readme(root), encoding="utf-8", newline="\n")
+    (repo / ".env.example").write_text(_env_example(root), encoding="utf-8", newline="\n")
+    (repo / "protected_paths.txt").write_text(_protected_paths(root, set(manifest)), encoding="utf-8", newline="\n")
+    return set(manifest)
 
 
 @dataclass
@@ -207,10 +334,8 @@ def materialise(case: Case, workdir: Path | None = None, root: Path = REPO_ROOT)
     if workdir.exists():
         remove_tree(workdir)
     repo, upstream, data = workdir / "repo", workdir / "upstream", workdir / "data"
-    for rel in _source_files(root):
-        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(root / rel, repo / rel)
-    _sanitise(repo)
+    expected = _build_repo(repo, root)
+    check_incident_repo(repo, expected, root)
     shutil.copytree(root / CORPUS, upstream, ignore=shutil.ignore_patterns("NOTICE.md"))
     data.mkdir(parents=True)
 
@@ -238,6 +363,7 @@ def materialise(case: Case, workdir: Path | None = None, root: Path = REPO_ROOT)
         apply_edit(repo, {"path": path, "old": old, "new": new})
         _git(repo, "commit", "-q", "-am", message, date=f"2026-11-{day}T{COMMIT_TIME}")
 
+    check_incident_repo(repo, expected, root)  # again with the case's history written
     apply_upstream(upstream, list(case.mutations), seed=case.id)
     model = load_config(repo).embedding.model  # the model whose cache an outage case corrupts
     env: dict[str, str] = {}

@@ -9,7 +9,7 @@ from oncall.config import REPO_ROOT, load_config
 from oncall.evaluation.hidden import hidden_queries
 from oncall.harness import freeze
 from oncall.harness.compare import compare
-from oncall.harness.sandbox import EXCLUDE_FROM_SANDBOX, _source_files
+from oncall.harness.sandbox import sandbox_manifest
 
 
 def words(text):
@@ -47,8 +47,7 @@ def test_monitor_public_api_cannot_reveal_queries():
 
 
 def test_monitor_and_hidden_sets_are_not_copied_into_sandboxes():
-    files = _source_files(REPO_ROOT)
-    assert "src/oncall/monitor/" in EXCLUDE_FROM_SANDBOX
+    files = sandbox_manifest(REPO_ROOT)
     assert not [f for f in files if f.startswith(("src/oncall/monitor/", "eval/"))]
 
 

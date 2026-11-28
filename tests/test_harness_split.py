@@ -11,7 +11,7 @@ import pytest
 from oncall.config import REPO_ROOT
 from oncall.harness import cases as cases_mod
 from oncall.harness.cases import CATEGORIES, HELD_OUT_CATEGORY, HELDOUT_DIR, load_cases
-from oncall.harness.sandbox import EXCLUDE_FROM_SANDBOX, _source_files, protected_violations
+from oncall.harness.sandbox import protected_violations
 from oncall.harness.smoke import SMOKE_CASE_IDS, smoke_cases
 
 
@@ -131,28 +131,6 @@ def test_protected_paths_are_rejected(path):
 @pytest.mark.parametrize("path", ["config/pipeline.toml", "src/oncall/pipeline/silver.py", "config/new.toml"])
 def test_ordinary_paths_are_allowed(path):
     assert protected_violations([path]) == []
-
-
-def test_sandbox_copy_excludes_eval_harness_and_scoring_code():
-    files = _source_files(REPO_ROOT)
-    assert not [f for f in files if f.startswith(EXCLUDE_FROM_SANDBOX)]
-    assert "src/oncall/checks/health.py" in files  # the pipeline still needs its checks
-    assert not any("hidden" in f for f in files)
-
-
-def test_sandbox_copy_excludes_design_tool_files(tmp_path):
-    """PRODUCT.md, DESIGN.md, .claude/ and .impeccable/ never reach an incident repo, tracked or not."""
-    import subprocess
-
-    for name in ("PRODUCT.md", "DESIGN.md", ".claude/skills/x/SKILL.md", ".impeccable/state.json",
-                 "config/pipeline.toml", "README.md"):
-        f = tmp_path / name
-        f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text("x", encoding="utf-8")
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
-    subprocess.run(["git", "add", "PRODUCT.md", ".claude"], cwd=tmp_path, check=True)  # tracked and untracked
-    assert _source_files(tmp_path) == ["README.md", "config/pipeline.toml"]
-    assert {"PRODUCT.md", "DESIGN.md", ".claude/", ".impeccable/"} <= set(EXCLUDE_FROM_SANDBOX)
 
 
 def _tokens(text):
