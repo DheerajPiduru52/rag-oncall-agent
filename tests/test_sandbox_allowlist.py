@@ -84,7 +84,7 @@ def _root_copy(tmp_path):
     """A minimal repo root: the allowlisted sources plus what the builder reads to generate files."""
     root = tmp_path / "root"
     need = set(sandbox_manifest()) - set(SANDBOX_GENERATED)
-    need |= {"README.md", ".env.example", "protected_paths.txt", "src/oncall/monitor/queries.toml"}
+    need |= {sandbox.PIPELINE_DOC, ".env.example", "protected_paths.txt", "src/oncall/monitor/queries.toml"}
     for rel in need:
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(REPO_ROOT / rel, root / rel)

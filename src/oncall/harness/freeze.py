@@ -6,7 +6,7 @@
 Checks, thresholds, golden queries, the monitor and hidden query sets, the harness cases and
 the fixture corpus manifest were frozen before any agent code ran. FROZEN.json records a
 SHA-256 for each file. Any later change to them must re-run the full validation and the
-default tests, re-write the manifest, and add a dated note to the README's freeze log.
+default tests, re-write the manifest, and add a dated note to the freeze log in docs/REPORT.md.
 """
 
 from __future__ import annotations

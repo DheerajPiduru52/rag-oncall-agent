@@ -25,7 +25,7 @@ from typing import Any
 from oncall.evaluation.agent_eval import load_results
 from oncall.harness.smoke import SMOKE_CASE_IDS
 
-# 3 of 4: see the README ("CI agent gate") for how the floor follows from the final runs.
+# 3 of 4: see docs/REPORT.md ("CI agent gate") for how the floor follows from the final runs.
 FLOOR = 3
 CORRECT = {"fix": "fixed", "escalate": "correct_escalation"}
 

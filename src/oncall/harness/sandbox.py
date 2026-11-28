@@ -56,6 +56,7 @@ SANDBOX_EXTRA_FILES = ("src/oncall/pipeline/summary.py",)
 SANDBOX_DIRS = ("config/",)
 SANDBOX_PACKAGING = ("pyproject.toml", "uv.lock", ".python-version")
 SANDBOX_GENERATED = ("README.md", "protected_paths.txt", ".env.example")
+PIPELINE_DOC = "docs/REPORT.md"  # source of the generated README's "## Pipeline" section
 
 
 class SandboxLeak(RuntimeError):
@@ -207,9 +208,9 @@ def sandbox_manifest(root: Path = REPO_ROOT) -> list[str]:
 
 
 def _pipeline_readme(root: Path) -> str:
-    """The "## Pipeline" section of the README and nothing about the demo, the harness, the agent's
-    tools or how it is scored."""
-    text = (root / "README.md").read_text(encoding="utf-8")
+    """The "## Pipeline" section of docs/REPORT.md (moved there from the README, unchanged) and nothing
+    about the demo, the harness, the agent's tools or how it is scored."""
+    text = (root / PIPELINE_DOC).read_text(encoding="utf-8")
     start = text.find("\n## Pipeline")
     body = text[start:].split("\n## ", 2)[1] if start >= 0 else ""
     body = re.sub(r"`harness/fixtures/corpus/`[^.]*\.", "A committed snapshot of a live run is used for fixture runs.",
