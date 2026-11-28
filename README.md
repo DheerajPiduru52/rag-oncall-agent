@@ -584,7 +584,10 @@ Cases whose outcomes changed:
   - superseded: handoff, fixed, handoff;
   - clean: cap, **wrong fix**, cap.
   - In trial 2 the agent added an `<article>`/`<main>` text fallback in `silver.py`. The visible
-    checks passed and the hidden set failed (MRR 0.6589).
+    checks passed. The retrieval monitor, which the agent checked, was above its floor: 27 of 30
+    hits, MRR 0.7003, against floors of 26 and 0.6903.
+  - The hidden set failed on hits: 24 against a floor of 25. Its MRR, 0.6589, was above its floor
+    of 0.6534.
 - **html-06 (tuning):** from three handoffs to fixed, unneeded escalation, unneeded escalation.
 - **html-02 and html-03 (validation):** each fixed once in 3 trials. html-02 was otherwise an
   unneeded escalation twice; html-03 was otherwise an invalid report and an unneeded escalation.
