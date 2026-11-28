@@ -16,18 +16,24 @@ By Dheeraj Piduru · [Portfolio](https://dheerajpiduru.online) ·
 
 ## How it fits together
 
+**What is evaluated:** 40 injected failures, 3 trials each.
+
 ```mermaid
-flowchart LR
-  subgraph LIVE["Daily, on GitHub Actions"]
-    DP["Pipeline run"] --> HIST["Run history"]
-  end
-  subgraph EVAL["Evaluated path: 40 injected failures, 3 trials each"]
-    HA["Harness breaks<br/>the pipeline"] --> AL["Run fails:<br/>alert"] --> AG["Agent<br/>investigate, commit<br/>hypothesis, act, report"] --> OUT["Fix, escalation<br/>or handoff"] --> SC["Scored, incl.<br/>hidden verification"]
-    TOOLS["MCP tools"] <--> AG
-    SB["Sandbox<br/>patch + re-run"] <--> AG
-  end
-  DP -.-> HAND(["live mode: demonstrated once,<br/>started by hand"]) -.-> AG
-  OUT -. "live mode only" .-> PR["Pull request"] -.-> HR["Human review"]
+flowchart TB
+  H["Harness injects<br/>a failure"] --> A["Alert"]
+  A --> G["Agent<br/>investigate<br/>commit hypothesis<br/>act<br/>report"]
+  T["MCP tools"] <--> G
+  S["Sandbox"] <--> G
+  G --> O["Fix, escalation<br/>or handoff"]
+  O --> SC["Scored, incl.<br/>hidden verification"]
+```
+
+**What runs daily**, on GitHub Actions. The agent is not connected to this run.
+
+```mermaid
+flowchart TB
+  P["Pipeline run"] --> C["Checks"] --> R["Run history"]
+  L["Live mode<br/>demonstrated once,<br/>started by hand"] -.-> PR["Pull request"] -.-> HR["Human review"]
 ```
 
 ## Results
@@ -118,3 +124,9 @@ PROTOCOL.md and the agent's code refer to "the README" for these. They now live 
   amendment.
 - [Postmortem: html-04, the wrong fix](docs/postmortem-html-04-wrong-fix.md).
 - [Postmortem: html-01, never fixed](docs/postmortem-html-01.md).
+
+## License
+
+MIT, see [LICENSE](LICENSE). The fixture corpus in `harness/fixtures/corpus/` is snapshots of
+third-party documentation under its own licences; see its
+[NOTICE.md](harness/fixtures/corpus/NOTICE.md).

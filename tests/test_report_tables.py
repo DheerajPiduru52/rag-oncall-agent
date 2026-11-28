@@ -68,7 +68,7 @@ def test_readme_prose_numbers_match_their_sources():
         f"{cases['validation']} validation cases, run {run['trials']} times each": True,
         f"In trial 3, {excluded} attempts were discarded": True,
         f"agent_eval --split tuning # the agent on {cases['tuning']} cases": True,
-        f"Evaluated path: {sum(cases.values())} injected failures, {run['trials']} trials each": True,
+        f"**What is evaluated:** {sum(cases.values())} injected failures, {run['trials']} trials each": True,
         f"The {cases['heldout']} held-out cases are one failure type": True,
     }
     missing = [phrase for phrase in expected if phrase not in readme]

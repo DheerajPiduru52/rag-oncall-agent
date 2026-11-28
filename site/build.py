@@ -185,6 +185,7 @@ def build(d: dict) -> str:
          "sandbox. The leak is fixed and the final evaluation was re-run clean, but tuning and selection were not "
          "repeated. See ", '<a href="#leak">\u201cEvaluation leak found and fixed\u201d</a>', " below."),
         f"One model ({run['model']}) through a third-party gateway. Other models were not measured.",
+        "The agent is not connected to the daily run yet. Live mode has been demonstrated once, started by hand.",
         "The agent never merges anything. A fix is a proposal for a human to review.",
         "Patched code runs in a separate process on a copy of the repo, not in a container or VM.",
     ]
@@ -192,11 +193,26 @@ def build(d: dict) -> str:
     # ---- sets table
     set_labels = (f"tuning ({n_cases['tuning']} cases)", f"validation ({n_cases['validation']} cases)")
 
-    def row(label: str, key: str, note: str = "") -> str:
+    def trials_line(counts: list[int], mean: float, n: int | None = None) -> str:
+        of = f" of {n}" if n else ""
+        return (f"<b>{', '.join(str(c) for c in counts)}</b>{of} across trials<br>"
+                f"<span class=rng>mean {num(mean)}</span>")
+
+    def per_trial(st: dict, key: str) -> list[int] | None:
+        m = st[key]
+        if "counts_per_trial" in m:
+            return [int(c.split(" of ")[0]) for c in m["counts_per_trial"]]
+        return m.get("per_trial")
+
+    def row(label: str, key: str, note: str = "", rare: bool = False) -> str:
         cells = []
         for st, lab in zip((tun, val), set_labels):
             m = st[key]
-            if "mean_count" in m:
+            if rare:
+                counts = per_trial(st, key)
+                mean = m["mean_count"] if "mean_count" in m else m["mean"]
+                v = trials_line(counts, mean, m["n_per_trial"][0] if "n_per_trial" in m else None)
+            elif "mean_count" in m:
                 mc, of, rg = count_metric(m)
                 v = f"<b>{mc}</b> {of}<br><span class=rng>{'range ' if '–' in rg else ''}{rg}</span>"
             else:
@@ -206,18 +222,17 @@ def build(d: dict) -> str:
         return f"<tr><th scope=row>{e(label)}{(' <span class=note>' + e(note) + '</span>') if note else ''}</th>{''.join(cells)}</tr>"
 
     sets_rows = "".join([
-        row("Wrong fixes", "wrong_fix_rate"),
+        row("Wrong fixes", "wrong_fix_rate", rare=True),
         row("Diagnosis accuracy", "diagnosis_accuracy"),
         row("Fixed", "fix_rate", "of fix cases"),
         row("Correct escalations", "correct_escalation_rate", "of escalate cases"),
         row("Handed to a human", "handoff_rate", "of fix cases"),
         row("Unneeded escalations", "unneeded_escalation_rate", "of fix cases"),
-        row("Fixed with a wrong diagnosis", "fixed_with_wrong_diagnosis"),
+        row("Fixed with a wrong diagnosis", "fixed_with_wrong_diagnosis", rare=True),
     ])
     invalid = {st: [sum(1 for c in cases if c["split"] == st and c["trial"] == t and c["outcome"] == "invalid_output")
                     for t in range(1, trials + 1)] for st in ("tuning", "validation")}
-    inv_cells = "".join(f'<td data-label="{e(lab)}"><span class=v><b>{num(statistics.mean(v))}</b><br>'
-                        f"<span class=rng>range {min(v)}–{max(v)}</span></span></td>"
+    inv_cells = "".join(f'<td data-label="{e(lab)}"><span class=v>{trials_line(v, statistics.mean(v))}</span></td>'
                         for v, lab in zip((invalid["tuning"], invalid["validation"]), set_labels))
     sets_rows += f"<tr><th scope=row>Invalid reports <span class=note>counted from the incident files</span></th>{inv_cells}</tr>"
 
@@ -446,6 +461,8 @@ a {{ color: var(--accent); }}
 .tsub {{ font-size: .85rem; color: var(--ink-2); margin-top: 4px; }}
 .limits {{ background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin-top: 12px; }}
 .limits h2 {{ margin: 0 0 6px; font-size: 1rem; }}
+.pair {{ display: grid; grid-template-columns: 1fr; gap: 0 12px; align-items: start; }}
+@media (min-width: 860px) {{ .pair {{ grid-template-columns: 3fr 2fr; }} }}
 .limits ul {{ margin: 0; padding-left: 18px; }} .limits li {{ margin: 3px 0; font-size: .92rem; }}
 .card {{ background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }}
 .scroll {{ overflow-x: auto; -webkit-overflow-scrolling: touch; }}
@@ -514,9 +531,10 @@ footer {{ margin-top: 36px; font-size: .8rem; color: var(--ink-3); }}
 
 <nav class="jump" aria-label="On this page">{nav}</nav>
 
+<div class="pair">
 <section class="limits" aria-labelledby="limits"><h2 id="limits">Limits, in plain words</h2><ul>{limits}</ul></section>
-
 <section class="limits" aria-labelledby="terms"><h2 id="terms">Terms</h2><dl class="terms">{terms}</dl></section>
+</div>
 
 {leak}
 <p class="top"><a href="#main">Back to top</a></p>
