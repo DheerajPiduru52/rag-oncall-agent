@@ -128,5 +128,5 @@ PROTOCOL.md and the agent's code refer to "the README" for these. They now live 
 ## License
 
 MIT, see [LICENSE](LICENSE). The fixture corpus in `harness/fixtures/corpus/` is snapshots of
-third-party documentation under its own licences; see its
-[NOTICE.md](harness/fixtures/corpus/NOTICE.md).
+third-party documentation under its own licences; see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

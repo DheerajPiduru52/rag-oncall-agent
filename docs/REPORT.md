@@ -214,6 +214,10 @@ Weaknesses observed in the final runs:
   measured.
 - **Provider retries in trial 3.** In trial 3, 213 attempts were discarded on provider 503s and
   re-run, so completed attempts may lean toward shorter runs.
+- **No tracing.** Langfuse tracing was planned and never implemented. The commented Langfuse lines
+  in `.env.example` remain because a harness noise commit edits them, and the harness is frozen.
+- **Raw run records are unredacted.** They include the gateway's hostname in provider error text
+  and a local Python interpreter path in tracebacks.
 
 ## Model configuration
 

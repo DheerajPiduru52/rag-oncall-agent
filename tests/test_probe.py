@@ -219,7 +219,7 @@ def test_malformed_body_is_recorded_not_raised():
 
 
 def test_error_text_is_scrubbed():
-    key = "sk-live-abcdef1234567890"
+    key = "sk-test-not-a-real-key"
 
     def handler(request):
         return httpx.Response(401, json={"error": {"message": f"Incorrect API key provided: {key}"}})

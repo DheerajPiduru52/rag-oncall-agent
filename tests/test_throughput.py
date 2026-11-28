@@ -10,7 +10,7 @@ import pytest
 
 from oncall import throughput
 
-KEY = "sk-live-abcdef1234567890"
+KEY = "sk-test-not-a-real-key"
 OK_BODY = {
     "id": "x", "object": "chat.completion", "created": 0, "model": "fake",
     "choices": [{"index": 0, "message": {"role": "assistant", "content": "hi"}, "finish_reason": "stop"}],
