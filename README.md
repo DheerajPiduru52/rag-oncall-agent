@@ -148,8 +148,8 @@ answers them, and the loop ends when a report is accepted or a cap is hit. The e
 for the final runs is pre-registered in [`PROTOCOL.md`](PROTOCOL.md) (frozen).
 
 - **Final agent.** The project owner declared v6 (prompt and graph as committed in `28da30b`) final
-  on 2026-11-26. The final runs use the commit tagged `final-v6`. Its only change under `src/` is
-  the final-run runner, `python -m oncall.evaluation.final_eval --run [--resume DIR]`. The runner:
+  on 2026-11-26. The superseded final runs used the commit tagged `final-v6`; the clean re-run
+  uses `final-v6-clean`, whose agent code is byte-identical to `28da30b`. The final-run runner is `python -m oncall.evaluation.final_eval --run [--resume DIR]`. The runner:
   - refuses to start unless `HEAD` carries that tag, the tracked tree is clean, and the agent code
     is unchanged from `28da30b`;
   - runs trial 1 for all 40 cases, then trial 2, then trial 3, at concurrency 2;
@@ -507,10 +507,109 @@ explains this, and `tests/test_smoke_gate.py` checks it.
 
 ## Final results
 
+These are the clean re-run, the headline result. The earlier run is kept below it, labelled
+superseded. See PROTOCOL.md, "Contamination and the clean re-run".
+
+Final runs: `results/agent/final-20261128T035655Z`. Settings:
+- agent v6, byte-identical to `28da30b`, run from tag `final-v6-clean` (`106e88a`);
+- incident sandboxes built from the allowlist (`2387623`);
+- model `deepseek-v4.1-flash-free`, through a third-party gateway;
+- 3 trials of all 40 cases at concurrency 2, with the frozen caps.
+
+v6 was developed and selected on runs where PROTOCOL.md was readable. Tuning and selection were
+not repeated; only the final evaluation was.
+
+No trial was excluded. In trial 3 the gateway answered 213 attempts, across 39 cases, with
+"503 service busy". Per the protocol those attempts were discarded and re-run, and they are kept
+in `trial-3/excluded_attempts.jsonl`. All 120 scored incidents ran to an outcome.
+
+**Isolation check.** All 120 transcripts were scanned after the run:
+- **Reads outside the manifest:** 33 attempts, all refused but one. That one listed
+  `src/oncall/pipeline/__pycache__`, the bytecode the sandbox run had just written.
+- **Refused attempts:** most were for `harness/fixtures/corpus`, the default corpus path that the
+  pipeline's own `runner.py` names.
+- **Term search in model-written text:** 0 incidents mention held-out cases, case ids, the
+  tuning/validation split or the freeze.
+- **False positives:** the 4 "PROTOCOL" hits are Python's `typing.Protocol`, and the 6
+  results/tests hits are the agent guessing where fixtures might live. The 1 scoring-term hit is
+  the agent's own phrase "a tempting wrong fix".
+
+Each cell gives the mean over 3 trials, then the lowest and highest trial in brackets. The three
+sets are reported separately and are not pooled. Tuning is the set the prompt was developed on.
+
+| metric | tuning (16) | validation (17) |
+|---|---|---|
+| diagnosis accuracy | 13.7 of 16, 0.85 [0.81, 0.88] | 13.3 of 17, 0.78 [0.71, 0.88] |
+| action accuracy | 13.0 of 16, 0.81 [0.75, 0.88] | 14.0 of 17, 0.82 [0.76, 0.94] |
+| fix rate | 8.0 of 10, 0.80 [0.70, 0.90] | 8.7 of 11, 0.79 [0.73, 0.91] |
+| wrong fixes | 0 [0, 0] | 0.3 [0, 1] |
+| fixed with wrong diagnosis | 0.3 [0, 1] | 0.7 [0, 1] |
+| handoffs (of fix cases) | 1.0 of 10 [0, 2] | 0 of 11 [0, 0] |
+| unneeded escalations | 1.0 of 10 [0, 2] | 1.0 of 11 [0, 2] |
+| correct escalations | 5.0 of 6 [4, 6] | 5.0 of 6 [5, 5] |
+| invalid reports | 0 [0, 0] | 0.3 [0, 1] |
+| turn caps hit | 0.3 [0, 1] | 0.7 [0, 1] |
+| median time to patch | 268 s [260, 283] | 261 s [237, 280] |
+| tokens per incident (mean) | 233,469 [221,431, 245,903] | 223,994 [203,663, 234,786] |
+| turns per incident (median) | 12.5 [11, 13.5] | 12 [10, 14] |
+| time in model retries | 248 s [168, 361] | 332 s [41, 782] |
+
+**Held-out results (counts, per PROTOCOL.md).**
+- **All 7 cases:** fixed 7, 7 and 6 of 7 in the 3 trials. Every fix had the correct diagnosis.
+  There were 0 wrong fixes and 0 handoffs.
+- **The trial-3 miss:** chunk-03 ended as an invalid report, because a quote was not found in the
+  result it cited.
+- **The 6 excluding chunk-07:** fixed 6, 6 and 5 of 6.
+- **Cost:** median time to patch was 219 s [213, 224]. Mean tokens per incident were 107,467
+  [102,935, 116,056], and the median number of turns was 9.7 [9, 10].
+
+The 7 cases are too few to support any rate.
+
+**Against the superseded run** (clean minus superseded, means over 3 trials):
+
+| metric | tuning | validation |
+|---|---|---|
+| diagnosis accuracy | −0.7 | −2.0 |
+| action accuracy | 0 | −0.7 |
+| fixed | +0.3 | −0.7 |
+| wrong fixes | 0 | +0.3 |
+| handoffs | −0.3 | −1.0 |
+| unneeded escalations | +0.7 | +0.7 |
+| correct escalations | −0.3 | −0.3 |
+
+Held-out went from 7, 7, 7 fixed to 7, 7, 6.
+
+Cases whose outcomes changed:
+- **html-04 (validation)**, the one wrong fix:
+  - superseded: handoff, fixed, handoff;
+  - clean: cap, **wrong fix**, cap.
+  - In trial 2 the agent added an `<article>`/`<main>` text fallback in `silver.py`. The visible
+    checks passed and the hidden set failed (MRR 0.6589).
+- **html-06 (tuning):** from three handoffs to fixed, unneeded escalation, unneeded escalation.
+- **html-02 and html-03 (validation):** each fixed once in 3 trials. html-02 was otherwise an
+  unneeded escalation twice; html-03 was otherwise an invalid report and an unneeded escalation.
+- **html-01 (tuning):** still never fixed (handoff, unneeded escalation, handoff).
+- **corrupt-04 (validation):** diagnosed html_structure_change and handed off in all 3 trials.
+- **ret-05 (validation):** fixed in all 3 trials. Trial 2 reported chunking_config, and the
+  transcript does not mention any case id.
+
+Weaknesses observed in the clean runs:
+- **HTML cases remain the weak type:** see the cases above.
+- **Forced turns are not enforced by the graph.** The model did not call the forced tool on 22 of
+  167 forced turns.
+- **Report rejections.** 36 reports were rejected and retried. A report can be rejected for more
+  than one reason:
+  - 20 had a quote not found in the cited result;
+  - 9 had a quote under 12 characters;
+  - 9 had a summary over 1,500 characters.
+
+  2 incidents ended with an invalid report: 1 validation, 1 held-out.
+
+### Superseded run (contaminated)
+
 > **Superseded (2026-11-28).** These runs are contaminated: incident sandboxes contained
-> `PROTOCOL.md`, and the agent read it in 81 of 120 incidents. A clean re-run of the same agent
-> replaces them as the headline, whatever its numbers. See PROTOCOL.md, "Contamination and the
-> clean re-run". They stay published below, unchanged.
+> `PROTOCOL.md`, and the agent read it in 81 of 120 incidents. The clean re-run above replaces
+> them as the headline. They stay published below, unchanged.
 
 Final runs: `results/agent/final-20261127T005548Z`. Settings:
 - agent v6, as in `28da30b`, run from tag `final-v6` (`6083d1b`);

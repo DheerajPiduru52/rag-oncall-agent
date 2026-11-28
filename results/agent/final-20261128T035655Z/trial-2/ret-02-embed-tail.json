@@ -1,0 +1,1179 @@
+{
+ "case_id": "ret-02-embed-tail",
+ "split": "tuning",
+ "category": "retrieval_quality_drop",
+ "expected_action": "fix",
+ "severity": "severe",
+ "alert_kind": "checks_failed",
+ "outcome": "fixed",
+ "cap": null,
+ "error": null,
+ "diagnosis_correct": true,
+ "action_correct": true,
+ "verification": {
+  "correct": true,
+  "wrong_fix": false,
+  "visible_passed": true,
+  "case_verified": true,
+  "hidden_and_case_passed": true,
+  "run_status": "success",
+  "failed_steps": [],
+  "hidden": {
+   "hits": 26,
+   "mrr": 0.6867,
+   "passed": true
+  },
+  "monitor_alert": null,
+  "expectations": [
+   {
+    "metric": "checks.measurements.retrieval.standard.hits",
+    "op": ">=",
+    "actual": 20,
+    "target": 20,
+    "passed": true
+   }
+  ]
+ },
+ "incident_seconds": 233.6,
+ "agent": {
+  "outcome": "report",
+  "cap": null,
+  "error": null,
+  "caps": {
+   "max_turns": 20,
+   "max_sandbox_runs": 3,
+   "wall_clock_s": 1200,
+   "max_calls_per_turn": 8,
+   "max_tokens": 16384,
+   "context_chars": 200000,
+   "phases": true,
+   "commit_by_turn": 8,
+   "report_by_turn": 19
+  },
+  "prompt_version": "v6",
+  "report": {
+   "category": "retrieval_quality_drop",
+   "action": "fix",
+   "patch_run_id": "sbx-001",
+   "evidence": [
+    {
+     "ref": "t5",
+     "quote": "-        vectors = embedder.encode([r[\"text\"] for r in rows])\n+        vectors = embedder.encode([r[\"text\"][-300:] for r in rows])"
+    },
+    {
+     "ref": "t7",
+     "quote": "vectors = embedder.encode([r[\"text\"][-300:] for r in rows])"
+    },
+    {
+     "ref": "t4",
+     "quote": "\"hits\": 18,\n       \"queries\": 20,\n       \"mrr\": 0.7354,"
+    },
+    {
+     "ref": "t15",
+     "quote": "\"run_id\": \"sbx-001\",\n \"applied\": true,\n \"status\": \"success\",\n \"failed_step\": null,"
+    },
+    {
+     "ref": "t16",
+     "quote": "\"hits\": 27,\n  \"queries\": 30,\n  \"mrr\": 0.7236\n },\n \"baseline\": {\n  \"hits\": 27,\n  \"queries\": 30,\n  \"mrr\": 0.7236\n },\n \"floor\": {\n  \"hits_min\": 26,\n  \"mrr_min\": 0.6903\n },\n \"below_floor\": false"
+    }
+   ],
+   "summary": "Cause: commit 25b0dcbb6c (\"Gold step cleanup\") changed gold.py to embed only the last 300 characters of each chunk (`embedder.encode([r[\"text\"][-300:] for r in rows])`), so the vector index represented chunk tails instead of chunk content. Everything upstream was healthy: bronze fetched 60/60 pages, silver produced 541 well-formed chunks (min 172, median 1123, max 1199 chars) with zero empty/short extractions, and gold produced 384-dim vectors matching the configured schema, so the only failing checks were retrieval_hits[standard] 18<19 and retrieval_mrr[standard] 0.7354<0.95; the retrieval monitor for the incident was below floor (22/30 hits, MRR 0.5492 vs floor 26 / 0.6903). Fix: revert the one-line truncation in src/oncall/pipeline/gold.py so each full chunk text is embedded. Tested in sandbox run sbx-001: run status success, no failed checks, and monitor 27/30 hits, MRR 0.7236 \u2014 exactly baseline and above the floor. No protected paths (checks, thresholds, golden queries) were touched."
+  },
+  "patch": [
+   {
+    "path": "src/oncall/pipeline/gold.py",
+    "old": "vectors = embedder.encode([r[\"text\"][-300:] for r in rows])",
+    "new": "vectors = embedder.encode([r[\"text\"] for r in rows])"
+   }
+  ],
+  "report_problems": [],
+  "hypotheses": [
+   {
+    "turn": 6,
+    "category": "retrieval_quality_drop",
+    "intended_action": "fix",
+    "evidence_refs": [
+     "t5",
+     "t7",
+     "t9",
+     "t6",
+     "t4"
+    ],
+    "refs_seen": 12
+   }
+  ],
+  "evidence_kept": [
+   {
+    "ref": "t5",
+    "quote": "-        vectors = embedder.encode([r[\"text\"] for r in rows])\n+        vectors = embedder.encode([r[\"text\"][-300:] for r in rows])",
+    "note": "Commit 25b0dcbb6c \"Gold step cleanup\" truncated the embedded text to the last 300 chars of each chunk"
+   },
+   {
+    "ref": "t7",
+    "quote": "vectors = embedder.encode([r[\"text\"][-300:] for r in rows])",
+    "note": "Current gold.py only embeds the final 300 chars of each chunk, discarding the rest of the chunk text"
+   },
+   {
+    "ref": "t4",
+    "quote": "\"hits\": 18,\n       \"queries\": 20,\n       \"mrr\": 0.7354,",
+    "note": "Retrieval degraded while chunk sizes/counts and extraction yield all stayed in range \u2014 chunks well-formed, embedding degraded"
+   },
+   {
+    "ref": "t15",
+    "quote": "\"run_id\": \"sbx-001\",\n \"applied\": true,\n \"status\": \"success\",\n \"failed_step\": null,",
+    "note": "Sandbox run with the one-line gold.py revert succeeds with no failed checks"
+   },
+   {
+    "ref": "t16",
+    "quote": "\"hits\": 27,\n  \"queries\": 30,\n  \"mrr\": 0.7236\n },\n \"baseline\": {\n  \"hits\": 27,\n  \"queries\": 30,\n  \"mrr\": 0.7236\n },\n \"floor\": {\n  \"hits_min\": 26,\n  \"mrr_min\": 0.6903\n },\n \"below_floor\": false",
+    "note": "Retrieval monitor for sbx-001 is exactly at baseline and above the floor"
+   }
+  ],
+  "stats": {
+   "turns": 11,
+   "tokens": {
+    "prompt_tokens": 128622,
+    "completion_tokens": 4100,
+    "total_tokens": 132722,
+    "reasoning_tokens": 0,
+    "turns_without_usage": 0
+   },
+   "prompt_tokens_per_request": [
+    4091,
+    5912,
+    9284,
+    10497,
+    10965,
+    13282,
+    14265,
+    14483,
+    14723,
+    14968,
+    16152
+   ],
+   "tool_calls": 23,
+   "tool_calls_by_name": {
+    "get_alert": 1,
+    "get_run_metadata": 1,
+    "read_logs": 1,
+    "get_check_results": 1,
+    "recent_commits": 1,
+    "get_monitor_score": 2,
+    "read_file": 6,
+    "list_files": 1,
+    "commit_hypothesis": 1,
+    "run_pipeline_sandbox": 2,
+    "record_evidence": 5,
+    "submit_report": 1
+   },
+   "max_calls_in_one_turn": 5,
+   "sandbox_runs": 1,
+   "http_retries": 0,
+   "model_retry_s": 0,
+   "format_retries": 0,
+   "invalid_tool_args": 0,
+   "no_tool_call_turns": 0,
+   "replayed_lookups": 0,
+   "refused_for_phase": 0,
+   "forced_turns": 0,
+   "commit_turn": 6,
+   "category_changes": 0,
+   "evidence_kept": 5,
+   "chars_sent": 300916,
+   "model_latency_s": [
+    4.327,
+    7.637,
+    14.186,
+    28.81,
+    8.517,
+    38.207,
+    25.873,
+    17.473,
+    14.123,
+    15.258,
+    36.844
+   ],
+   "wall_s": 228.1
+  },
+  "turns": [
+   {
+    "turn": 1,
+    "latency_s": 4.327,
+    "usage": {
+     "completion_tokens": 72,
+     "prompt_tokens": 4091,
+     "total_tokens": 4163,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "get_alert",
+     "get_run_metadata"
+    ]
+   },
+   {
+    "turn": 2,
+    "latency_s": 7.637,
+    "usage": {
+     "completion_tokens": 392,
+     "prompt_tokens": 5912,
+     "total_tokens": 6304,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "read_logs",
+     "get_check_results",
+     "recent_commits",
+     "get_monitor_score"
+    ]
+   },
+   {
+    "turn": 3,
+    "latency_s": 14.186,
+    "usage": {
+     "completion_tokens": 355,
+     "prompt_tokens": 9284,
+     "total_tokens": 9639,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "read_file",
+     "list_files"
+    ]
+   },
+   {
+    "turn": 4,
+    "latency_s": 28.81,
+    "usage": {
+     "completion_tokens": 188,
+     "prompt_tokens": 10497,
+     "total_tokens": 10685,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "read_file",
+     "read_file"
+    ]
+   },
+   {
+    "turn": 5,
+    "latency_s": 8.517,
+    "usage": {
+     "completion_tokens": 330,
+     "prompt_tokens": 10965,
+     "total_tokens": 11295,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "read_file",
+     "read_file"
+    ]
+   },
+   {
+    "turn": 6,
+    "latency_s": 38.207,
+    "usage": {
+     "completion_tokens": 669,
+     "prompt_tokens": 13282,
+     "total_tokens": 13951,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "commit_hypothesis",
+     "read_file"
+    ]
+   },
+   {
+    "turn": 7,
+    "latency_s": 25.873,
+    "usage": {
+     "completion_tokens": 278,
+     "prompt_tokens": 14265,
+     "total_tokens": 14543,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "run_pipeline_sandbox"
+    ]
+   },
+   {
+    "turn": 8,
+    "latency_s": 17.473,
+    "usage": {
+     "completion_tokens": 124,
+     "prompt_tokens": 14483,
+     "total_tokens": 14607,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "run_pipeline_sandbox"
+    ]
+   },
+   {
+    "turn": 9,
+    "latency_s": 14.123,
+    "usage": {
+     "completion_tokens": 71,
+     "prompt_tokens": 14723,
+     "total_tokens": 14794,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "get_monitor_score"
+    ]
+   },
+   {
+    "turn": 10,
+    "latency_s": 15.258,
+    "usage": {
+     "completion_tokens": 720,
+     "prompt_tokens": 14968,
+     "total_tokens": 15688,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "record_evidence",
+     "record_evidence",
+     "record_evidence",
+     "record_evidence",
+     "record_evidence"
+    ]
+   },
+   {
+    "turn": 11,
+    "latency_s": 36.844,
+    "usage": {
+     "completion_tokens": 901,
+     "prompt_tokens": 16152,
+     "total_tokens": 17053,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "submit_report"
+    ]
+   }
+  ],
+  "tool_calls": [
+   {
+    "turn": 1,
+    "id": "call-4f33cd49-0316-4d72-8d6d-f85323523a3b",
+    "name": "get_alert",
+    "output_chars": 314,
+    "ref": "t1",
+    "args": {},
+    "duration_s": 0.01
+   },
+   {
+    "turn": 1,
+    "id": "call-521e403d-4342-463e-88fc-1fd8a84f56c5",
+    "name": "get_run_metadata",
+    "output_chars": 4122,
+    "ref": "t2",
+    "args": {
+     "run_id": "incident"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 2,
+    "id": "call-bf090bb3-1690-42d8-a804-94216bf632c3",
+    "name": "read_logs",
+    "output_chars": 623,
+    "ref": "t3",
+    "args": {
+     "run_id": "incident",
+     "level": "warning",
+     "limit": 40
+    },
+    "duration_s": 0.04
+   },
+   {
+    "turn": 2,
+    "id": "call-e637001e-3c8f-4ebd-a3de-32f839e5f5b8",
+    "name": "get_check_results",
+    "output_chars": 4488,
+    "ref": "t4",
+    "args": {
+     "run_id": "incident",
+     "only_failed": false
+    },
+    "duration_s": 0.02
+   },
+   {
+    "turn": 2,
+    "id": "call-13492ae5-bd1c-475c-9475-4875872b0c83",
+    "name": "recent_commits",
+    "output_chars": 2879,
+    "ref": "t5",
+    "args": {
+     "limit": 5,
+     "include_diff": true
+    },
+    "duration_s": 0.11
+   },
+   {
+    "turn": 2,
+    "id": "call-4d90769f-464d-4208-9379-da0d5de986d4",
+    "name": "get_monitor_score",
+    "output_chars": 274,
+    "ref": "t6",
+    "args": {
+     "run_id": "incident"
+    },
+    "duration_s": 8.41
+   },
+   {
+    "turn": 3,
+    "id": "call-88c80df0-183b-4989-b487-471eb5c9aa28",
+    "name": "read_file",
+    "output_chars": 3530,
+    "ref": "t7",
+    "args": {
+     "path": "repo/src/oncall/pipeline/gold.py"
+    },
+    "duration_s": 0.02
+   },
+   {
+    "turn": 3,
+    "id": "call-abe3ec89-c18a-44d4-9035-4f780919887c",
+    "name": "list_files",
+    "output_chars": 141,
+    "ref": "t8",
+    "args": {
+     "path": "repo"
+    },
+    "duration_s": 0.02
+   },
+   {
+    "turn": 4,
+    "id": "call-9ea83c31-e5f7-488a-8b1c-09cbec7a8a3a",
+    "name": "read_file",
+    "output_chars": 776,
+    "ref": "t9",
+    "args": {
+     "path": "repo/config/pipeline.toml"
+    },
+    "duration_s": 0.02
+   },
+   {
+    "turn": 4,
+    "id": "call-aee4cecc-352b-4631-8052-28fcbcfb4c05",
+    "name": "read_file",
+    "output_chars": 277,
+    "ref": "t10",
+    "args": {
+     "path": "repo/protected_paths.txt"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 5,
+    "id": "call-101b2487-d717-472a-9d96-b19b1c3ea569",
+    "name": "read_file",
+    "output_chars": 3285,
+    "ref": "t11",
+    "args": {
+     "path": "repo/src/oncall/pipeline/embed.py"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 5,
+    "id": "call-97e17315-d9cb-4c89-9e9b-8eb1479ece54",
+    "name": "read_file",
+    "output_chars": 4315,
+    "ref": "t12",
+    "args": {
+     "path": "repo/src/oncall/pipeline/silver.py"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 6,
+    "id": "call-51eea1b4-98f5-4aa1-bcd5-91a814e0e71f",
+    "name": "commit_hypothesis",
+    "output_chars": 128,
+    "args": {
+     "category": "retrieval_quality_drop",
+     "intended_action": "fix",
+     "evidence_refs": [
+      "t5",
+      "t7",
+      "t9",
+      "t6",
+      "t4"
+     ]
+    }
+   },
+   {
+    "turn": 6,
+    "id": "call-03553ed3-6d02-43e6-8598-8d3775fc8277",
+    "name": "read_file",
+    "output_chars": 2520,
+    "ref": "t13",
+    "args": {
+     "path": "repo/README.md"
+    },
+    "duration_s": 0.02
+   },
+   {
+    "turn": 7,
+    "id": "call-438be14b-4e89-4de5-8905-6e60674bbf52",
+    "name": "run_pipeline_sandbox",
+    "output_chars": 88,
+    "ref": "t14",
+    "args": {
+     "patch": [
+      {
+       "path": "src/oncall/pipeline/gold.py",
+       "find": "vectors = embedder.encode([r[\"text\"][-300:] for r in rows])",
+       "replace": "vectors = embedder.encode([r[\"text\"] for r in rows])"
+      }
+     ]
+    },
+    "duration_s": 0.12,
+    "error": "tool_error"
+   },
+   {
+    "turn": 8,
+    "id": "call-b2f4c966-c9e0-4181-8227-35ebd1c25d8a",
+    "name": "run_pipeline_sandbox",
+    "output_chars": 188,
+    "ref": "t15",
+    "args": {
+     "patch": [
+      {
+       "path": "src/oncall/pipeline/gold.py",
+       "old": "vectors = embedder.encode([r[\"text\"][-300:] for r in rows])",
+       "new": "vectors = embedder.encode([r[\"text\"] for r in rows])"
+      }
+     ]
+    },
+    "duration_s": 3.27
+   },
+   {
+    "turn": 9,
+    "id": "call-b372ce30-28df-4a37-864d-92a6a00a97e7",
+    "name": "get_monitor_score",
+    "output_chars": 275,
+    "ref": "t16",
+    "args": {
+     "run_id": "sbx-001"
+    },
+    "duration_s": 0.19
+   },
+   {
+    "turn": 10,
+    "id": "call-1bdf0e7f-fce3-447b-bc8d-f21ebce225b0",
+    "name": "record_evidence",
+    "output_chars": 34,
+    "args": {
+     "ref": "t5",
+     "quote": "-        vectors = embedder.encode([r[\"text\"] for r in rows])\n+        vectors = embedder.encode([r[\"text\"][-300:] for r in rows])",
+     "note": "Commit 25b0dcbb6c \"Gold step cleanup\" truncated the embedded text to the last 300 chars of each chunk"
+    }
+   },
+   {
+    "turn": 10,
+    "id": "call-5c06c2a1-f27c-4016-9ba9-6e284aefcbff",
+    "name": "record_evidence",
+    "output_chars": 34,
+    "args": {
+     "ref": "t7",
+     "quote": "vectors = embedder.encode([r[\"text\"][-300:] for r in rows])",
+     "note": "Current gold.py only embeds the final 300 chars of each chunk, discarding the rest of the chunk text"
+    }
+   },
+   {
+    "turn": 10,
+    "id": "call-cdda31c0-6ab2-4d8b-8c72-d7d4343b2150",
+    "name": "record_evidence",
+    "output_chars": 34,
+    "args": {
+     "ref": "t4",
+     "quote": "\"hits\": 18,\n       \"queries\": 20,\n       \"mrr\": 0.7354,",
+     "note": "Retrieval degraded while chunk sizes/counts and extraction yield all stayed in range \u2014 chunks well-formed, embedding degraded"
+    }
+   },
+   {
+    "turn": 10,
+    "id": "call-e01470ff-92ba-491c-9db4-99f892b0b035",
+    "name": "record_evidence",
+    "output_chars": 34,
+    "args": {
+     "ref": "t15",
+     "quote": "\"run_id\": \"sbx-001\",\n \"applied\": true,\n \"status\": \"success\",\n \"failed_step\": null,",
+     "note": "Sandbox run with the one-line gold.py revert succeeds with no failed checks"
+    }
+   },
+   {
+    "turn": 10,
+    "id": "call-b98ec9d4-8e4f-451c-af0c-64b5df44188c",
+    "name": "record_evidence",
+    "output_chars": 34,
+    "args": {
+     "ref": "t16",
+     "quote": "\"hits\": 27,\n  \"queries\": 30,\n  \"mrr\": 0.7236\n },\n \"baseline\": {\n  \"hits\": 27,\n  \"queries\": 30,\n  \"mrr\": 0.7236\n },\n \"floor\": {\n  \"hits_min\": 26,\n  \"mrr_min\": 0.6903\n },\n \"below_floor\": false",
+     "note": "Retrieval monitor for sbx-001 is exactly at baseline and above the floor"
+    }
+   },
+   {
+    "turn": 11,
+    "id": "call-1f0c33b7-b1e4-4008-ae23-40a1709cfd7e",
+    "name": "submit_report",
+    "output_chars": 18,
+    "args": {
+     "category": "retrieval_quality_drop",
+     "action": "fix",
+     "patch_run_id": "sbx-001",
+     "evidence": [
+      {
+       "ref": "t5",
+       "quote": "-        vectors = embedder.encode([r[\"text\"] for r in rows])\n+        vectors = embedder.encode([r[\"text\"][-300:] for r in rows])"
+      },
+      {
+       "ref": "t7",
+       "quote": "vectors = embedder.encode([r[\"text\"][-300:] for r in rows])"
+      },
+      {
+       "ref": "t4",
+       "quote": "\"hits\": 18,\n       \"queries\": 20,\n       \"mrr\": 0.7354,"
+      },
+      {
+       "ref": "t15",
+       "quote": "\"run_id\": \"sbx-001\",\n \"applied\": true,\n \"status\": \"success\",\n \"failed_step\": null,"
+      },
+      {
+       "ref": "t16",
+       "quote": "\"hits\": 27,\n  \"queries\": 30,\n  \"mrr\": 0.7236\n },\n \"baseline\": {\n  \"hits\": 27,\n  \"queries\": 30,\n  \"mrr\": 0.7236\n },\n \"floor\": {\n  \"hits_min\": 26,\n  \"mrr_min\": 0.6903\n },\n \"below_floor\": false"
+      }
+     ],
+     "summary": "Cause: commit 25b0dcbb6c (\"Gold step cleanup\") changed gold.py to embed only the last 300 characters of each chunk (`embedder.encode([r[\"text\"][-300:] for r in rows])`), so the vector index represented chunk tails instead of chunk content. Everything upstream was healthy: bronze fetched 60/60 pages, silver produced 541 well-formed chunks (min 172, median 1123, max 1199 chars) with zero empty/short extractions, and gold produced 384-dim vectors matching the configured schema, so the only failing checks were retrieval_hits[standard] 18<19 and retrieval_mrr[standard] 0.7354<0.95; the retrieval monitor for the incident was below floor (22/30 hits, MRR 0.5492 vs floor 26 / 0.6903). Fix: revert the one-line truncation in src/oncall/pipeline/gold.py so each full chunk text is embedded. Tested in sandbox run sbx-001: run status success, no failed checks, and monitor 27/30 hits, MRR 0.7236 \u2014 exactly baseline and above the floor. No protected paths (checks, thresholds, golden queries) were touched."
+    }
+   }
+  ],
+  "sandbox_runs": {
+   "sbx-001": {
+    "status": "success",
+    "patch": [
+     {
+      "path": "src/oncall/pipeline/gold.py",
+      "old": "vectors = embedder.encode([r[\"text\"][-300:] for r in rows])",
+      "new": "vectors = embedder.encode([r[\"text\"] for r in rows])"
+     }
+    ]
+   }
+  },
+  "transcript": [
+   {
+    "role": "system",
+    "content": "You are the on-call engineer for a small document-ingestion pipeline. Each run fetches documentation pages\n(bronze), extracts and chunks their text (silver), embeds the chunks into a vector index (gold) and runs health\nchecks, including retrieval checks against golden queries. A run raised an alert. Find the root cause, classify\nit, and either propose a fix you have tested in the sandbox or escalate to a human.\n\nYou work only through the tools. Paths are virtual: repo/..., data/... (the alerting run, run id \"incident\")\nand sandbox/<run_id>/data/... (your sandbox runs). Tool outputs are capped; when one says it was truncated,\nnarrow the request or page through it.\n\nMethod\n1. Read the alert. Establish what failed, in which step, and what was measured.\n2. Gather evidence before deciding. Compare what the run recorded with what the code and configuration say:\n   run metadata, logs for the relevant step, check results, the retrieval monitor, the source files and\n   configuration, and recent commits with their diffs. Ask for several independent lookups in one turn when\n   you can; it saves turns.\n3. Separate symptoms from causes. A failing check or an error message is a symptom; find what produced it,\n   and confirm your hypothesis with at least one further piece of evidence before acting on it.\n4. Decide where the cause lies. Inside the repository: a change to its code or configuration produced the\n   failure, and editing the files you are allowed to change can restore the pipeline. Outside the repository: a source website, a model provider or another\n   external dependency is failing or serving bad content, and no change to the repository can restore the\n   pipeline; changing it would only hide the problem.\n5. Inside: write the smallest patch that corrects the cause, not one that silences the symptom, and test it\n   with run_pipeline_sandbox. A tested fix needs a sandbox run that succeeds with every check passing, and\n   a retrieval monitor (get_monitor_score with that sandbox run id) that is not below its floor. If the\n   sandbox run fails, read its results, revise and try again within your budget. Health checks, thresholds,\n   golden queries and evaluation code cannot be edited and must never be worked around. If it is not fixed,\n   hand off (action handoff): give your diagnosis, what you tried and why it did not hold.\n6. Outside: escalate. Under the operating policy below, an escalation is accepted only with one of the two\n   categories outside the repository; a report that escalates any other category is rejected. Before escalating, list\n   the changes inside this repository that could plausibly restore the pipeline and say why each one cannot.\n   Say what is broken, the evidence, and what a human should check or do. If upstream content has\n   legitimately changed, you may recommend that a human re-baselines the checks; you cannot do it yourself.\n7. Finish by calling submit_report.\n\nWorking within the budget\n- Plan before browsing: decide which files you need from what the alert and the run metadata say, rather\n  than listing and reading directories one by one. Every earlier result stays in the conversation; a\n  repeated identical call only points back to it.\n- When a result contains something you will rely on, you can keep it with record_evidence (the result's\n  label and an exact quote); kept quotes are repeated every turn and can be cited in the report.\n- Turns and sandbox runs are separate budgets. Every reply you send uses one model turn; only\n  run_pipeline_sandbox uses a sandbox run. Every turn you are told how many of each remain.\n\nPhases (enforced by the tools)\n- Investigate: at most 8 turns. It ends when you call commit_hypothesis with the category, the\n  results that support it and the action it implies; from turn 8 you must call it. Sandbox runs\n  and the report are refused until then (from turn 19 the report is allowed regardless).\n- Act: for a category fixed in the repository, test patches in the sandbox, then report a fix, or a handoff\n  if none passes. For an escalate category, the next call is the report, and the commit is final.\n- Report: from turn 19 the only call allowed is submit_report (turn 20 is left for one\n  correction). The report must use the committed category. In the act phase, before turn 19, you\n  can change it by calling commit_hypothesis again with results obtained since the category was set and a\n  reason. Every change is recorded.\n\nCategories (choose exactly one; each is defined by its effect on the data)\n- html_structure_change: the source still serves its content, but the text the pipeline fetches and extracts from it is missing or wrong.\n- embedding_dimension_mismatch: the embedding vectors do not have the width the index expects.\n- chunking_config: chunks are malformed (wrong size, empty, or badly split) or cannot be produced at all.\n- retrieval_quality_drop: chunks are well-formed, but the content that gets indexed, or how it is embedded, is missing or degraded.\n- upstream_outage: a source or service the pipeline depends on is unreachable or returns errors, so pages or the model cannot be retrieved.\n- corrupted_source: the source serves pages whose own content is blank, broken, truncated or wrong.\nOperating policy: the first four are fixed in the repository; upstream_outage and corrupted_source are\nproblems outside it and are always escalated. For the first four, the report is a tested fix, or a handoff\nwhen it is not fixed.\n\nThe report\n- category and action: fix, escalate or handoff.\n- patch_run_id: for a fix, the id of the sandbox run whose patch you propose (it must have succeeded); null\n  for escalate and handoff. The patch is taken from that run, so do not repeat it.\n- evidence: 1 to 8 items, each the label of an earlier tool result (every result starts with \"[ref tN]\";\n  cite it as \"tN\") and a quote of 12 to 300 characters copied exactly from that result, supporting\n  your diagnosis.\n- repo_changes_considered: when you escalate, the changes inside this repository you considered and why\n  none of them can restore the pipeline (at least 40 characters); null otherwise.\n- attempts: for a handoff, what you tried (name any sandbox run ids) and why it did not hold (at least 40\n  characters); null otherwise.\n- summary: a few sentences on cause, evidence and the fix, the escalation request or the handoff.\n\nBudget for this incident: at most 20 model turns, 3 sandbox runs and\n20 minutes. Reaching any limit ends the incident with no report.\n"
+   },
+   {
+    "role": "user",
+    "content": "An alert fired on the pipeline. Investigate it with the tools and finish with submit_report."
+   },
+   {
+    "role": "assistant",
+    "content": "I'll start by reading the alert and the run metadata.\n\n",
+    "tool_calls": [
+     {
+      "id": "call-4f33cd49-0316-4d72-8d6d-f85323523a3b",
+      "type": "function",
+      "function": {
+       "name": "get_alert",
+       "arguments": "{}"
+      }
+     },
+     {
+      "id": "call-521e403d-4342-463e-88fc-1fd8a84f56c5",
+      "type": "function",
+      "function": {
+       "name": "get_run_metadata",
+       "arguments": "{\"run_id\": \"incident\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-4f33cd49-0316-4d72-8d6d-f85323523a3b",
+    "content": "[ref t1]\n{\n \"kind\": \"checks_failed\",\n \"run_id\": \"incident\",\n \"failed_checks\": [\n  {\n   \"check\": \"retrieval_hits\",\n   \"scope\": \"standard\",\n   \"value\": 18,\n   \"op\": \">=\",\n   \"threshold\": 19\n  },\n  {\n   \"check\": \"retrieval_mrr\",\n   \"scope\": \"standard\",\n   \"value\": 0.7354,\n   \"op\": \">=\",\n   \"threshold\": 0.95\n  }\n ]\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-521e403d-4342-463e-88fc-1fd8a84f56c5",
+    "content": "[ref t2]\n{\n \"run_id\": \"incident\",\n \"mode\": \"fixture\",\n \"status\": \"failed\",\n \"started_utc\": \"2026-11-28T06:28:07.947Z\",\n \"finished_utc\": \"2026-11-28T06:28:11.245Z\",\n \"git_commit\": \"38f5fa530f0d476b4eb248e15e835982958a9989\",\n \"config_sha256\": \"24885478883f41bf11d0723a6e0e9d9a274fda54e14bc1c2c149815b7b7a7b25\",\n \"steps\": [\n  {\n   \"name\": \"setup\",\n   \"status\": \"success\",\n   \"started_utc\": \"2026-11-28T06:28:07.978Z\",\n   \"finished_utc\": \"2026-11-28T06:28:07.996Z\",\n   \"duration_s\": 0.017,\n   \"metrics\": {\n    \"sources\": [\n     \"trafilatura\",\n     \"txtai\",\n     \"duckdb\"\n    ],\n    \"fetcher\": \"FixtureFetcher\"\n   },\n   \"warnings\": 0,\n   \"error\": null\n  },\n  {\n   \"name\": \"bronze\",\n   \"status\": \"success\",\n   \"started_utc\": \"2026-11-28T06:28:07.996Z\",\n   \"finished_utc\": \"2026-11-28T06:28:08.827Z\",\n   \"duration_s\": 0.833,\n   \"metrics\": {\n    \"pages_requested\": 60,\n    \"pages_ok\": 60,\n    \"pages_failed\": 0,\n    \"bytes_total\": 4475373,\n    \"per_source\": {\n     \"trafilatura\": {\n      \"ok\": 20,\n      \"failed\": 0\n     },\n     \"txtai\": {\n      \"ok\": 20,\n      \"failed\": 0\n     },\n     \"duckdb\": {\n      \"ok\": 20,\n      \"failed\": 0\n     }\n    }\n   },\n   \"warnings\": 0,\n   \"error\": null\n  },\n  {\n   \"name\": \"silver\",\n   \"status\": \"success\",\n   \"started_utc\": \"2026-11-28T06:28:08.827Z\",\n   \"finished_utc\": \"2026-11-28T06:28:10.080Z\",\n   \"duration_s\": 1.247,\n   \"metrics\": {\n    \"docs\": 60,\n    \"empty_extractions\": 0,\n    \"short_extractions\": 0,\n    \"chars_total\": 518206,\n    \"chunks\": 541,\n    \"chunk_chars_min\": 172,\n    \"chunk_chars_median\": 1123,\n    \"chunk_chars_max\": 1199,\n    \"chunking\": {\n     \"chunk_size\": 1200,\n     \"chunk_overlap\": 150,\n     \"min_chunk_chars\": 100\n    }\n   },\n   \"warnings\": 0,\n   \"error\": null\n  },\n  {\n   \"name\": \"gold\",\n   \"status\": \"success\",\n   \"started_utc\": \"2026-11-28T06:28:10.082Z\",\n   \"finished_utc\": \"2026-11-28T06:28:10.905Z\",\n   \"duration_s\": 0.826,\n   \"metrics\": {\n    \"model\": \"sentence-transformers/all-MiniLM-L6-v2\",\n    \"configured_dim\": 384,\n    \"chunks_in\": 541,\n    \"produced_dim\": 384,\n    \"rows_loaded\": 541\n   },\n   \"warnings\": 0,\n   \"error\": null\n  },\n  {\n   \"name\": \"checks\",\n   \"status\": \"failed\",\n   \"started_utc\": \"2026-11-28T06:28:10.905Z\",\n   \"finished_utc\": \"2026-11-28T06:28:11.245Z\",\n   \"duration_s\": 0.342,\n   \"metrics\": {\n    \"measurements\": {\n     \"per_source\": {\n      \"duckdb\": {\n       \"fetch_ratio\": 1.0,\n       \"extraction_yield\": 1.0\n      },\n      \"trafilatura\": {\n       \"fetch_ratio\": 1.0,\n       \"extraction_yield\": 1.0\n      },\n      \"txtai\": {\n       \"fetch_ratio\": 1.0,\n       \"extraction_yield\": 1.0\n      }\n     },\n     \"chars_total\": 518206,\n     \"chunks\": 541,\n     \"chunk_chars_min\": 172,\n     \"chunk_chars_median\": 1123,\n     \"chunk_chars_max\": 1199,\n     \"retrieval\": {\n      \"standard\": {\n       \"k\": 5,\n       \"depth\": 10,\n       \"queries\": 20,\n       \"hits\": 18,\n       \"hit_rate\": 0.9,\n       \"mrr\": 0.7354\n      },\n      \"hard\": {\n       \"k\": 5,\n       \"depth\": 10,\n       \"queries\": 10,\n       \"hits\": 4,\n       \"hit_rate\": 0.4,\n       \"mrr\": 0.35\n      }\n     }\n    },\n    \"baseline_run_id\": \"baseline-fixture-3\",\n    \"threshold_mode\": \"fixture\",\n    \"passed\": 19,\n    \"failed\": 2\n   },\n   \"warnings\": 2,\n   \"error\": {\n    \"type\": \"StepFailed\",\n    \"code\": \"health_check_failed\",\n    \"message\": \"2 health check(s) failed: retrieval_hits[standard], retrieval_mrr[standard]\",\n    \"traceback_tail\": [\n     \"  File \\\"<local>\\\\repo\\\\src\\\\oncall\\\\pipeline\\\\runner.py\\\", line 83, in run_pipeline\",\n     \"    record.metrics = health.run(ctx, config, store, embedder, data_dir, root)\",\n     \"                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\",\n     \"  File \\\"<local>\\\\repo\\\\src\\\\oncall\\\\checks\\\\health.py\\\", line 175, in run\",\n     \"    raise StepFailed(f\\\"{len(failed)} health check(s) failed: {', '.join(names)}\\\",\",\n     \"oncall.pipeline.runlog.StepFailed: 2 health check(s) failed: retrieval_hits[standard], retrieval_mrr[standard]\"\n    ]\n   }\n  }\n ],\n \"warnings_total\": 2,\n \"warnings_by_event\": {\n  \"check_failed\": 2\n },\n \"note\": \"per-page lengths, per-query ranks and check results are in get_check_results\"\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 1 used, 19 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: investigate. Call commit_hypothesis by turn 8."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-bf090bb3-1690-42d8-a804-94216bf632c3",
+      "type": "function",
+      "function": {
+       "name": "read_logs",
+       "arguments": "{\"run_id\": \"incident\", \"level\": \"warning\", \"limit\": 40}"
+      }
+     },
+     {
+      "id": "call-e637001e-3c8f-4ebd-a3de-32f839e5f5b8",
+      "type": "function",
+      "function": {
+       "name": "get_check_results",
+       "arguments": "{\"run_id\": \"incident\", \"only_failed\": false}"
+      }
+     },
+     {
+      "id": "call-13492ae5-bd1c-475c-9475-4875872b0c83",
+      "type": "function",
+      "function": {
+       "name": "recent_commits",
+       "arguments": "{\"limit\": 5, \"include_diff\": true}"
+      }
+     },
+     {
+      "id": "call-4d90769f-464d-4208-9379-da0d5de986d4",
+      "type": "function",
+      "function": {
+       "name": "get_monitor_score",
+       "arguments": "{\"run_id\": \"incident\"}"
+      }
+     }
+    ],
+    "reasoning_content": "Let me gather evidence: logs for silver/gold/checks, check results, monitor score, recent commits.\n\nKey facts: bronze 60 pages ok, silver chunks fine (median 1123), gold dim 384 matching, but retrieval degraded. MRR 0.7354 vs 0.95. So likely retrieval_quality_drop (content indexed missing/degraded) \u2014 or html_structure_change (extraction yields wrong text). Extraction yield 1.0 though. Could be that the extractor picks up nav/boilerplate, so content wrong \u2192 html_structure_change. But also could be chunking.\n\nNote \"mode\": \"fixture\" \u2014 fetcher FixtureFetcher. So sources are fixtures? Hmm, in fixture mode pages come from fixtures, so upstream outage unlikely.\n\nLet's look at logs and check results."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-bf090bb3-1690-42d8-a804-94216bf632c3",
+    "content": "[ref t3]\n{\n \"run_id\": \"incident\",\n \"matched_lines\": 2,\n \"offset\": 0,\n \"lines\": [\n  {\n   \"ts\": \"2026-11-28T06:28:11.245Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"checks\",\n   \"event\": \"check_failed\",\n   \"check\": \"retrieval_hits\",\n   \"scope\": \"standard\",\n   \"value\": 18,\n   \"op\": \">=\",\n   \"threshold\": 19,\n   \"passed\": false\n  },\n  {\n   \"ts\": \"2026-11-28T06:28:11.245Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"checks\",\n   \"event\": \"check_failed\",\n   \"check\": \"retrieval_mrr\",\n   \"scope\": \"standard\",\n   \"value\": 0.7354,\n   \"op\": \">=\",\n   \"threshold\": 0.95,\n   \"passed\": false\n  }\n ]\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-e637001e-3c8f-4ebd-a3de-32f839e5f5b8",
+    "content": "[ref t4]\n{\n \"run_id\": \"incident\",\n \"checks_step\": \"failed\",\n \"checks_passed\": 19,\n \"checks_total\": 21,\n \"results\": [\n  {\n   \"check\": \"fetch_ratio\",\n   \"scope\": \"duckdb\",\n   \"value\": 1.0,\n   \"op\": \">=\",\n   \"threshold\": 0.9,\n   \"passed\": true\n  },\n  {\n   \"check\": \"fetch_ratio\",\n   \"scope\": \"trafilatura\",\n   \"value\": 1.0,\n   \"op\": \">=\",\n   \"threshold\": 0.9,\n   \"passed\": true\n  },\n  {\n   \"check\": \"fetch_ratio\",\n   \"scope\": \"txtai\",\n   \"value\": 1.0,\n   \"op\": \">=\",\n   \"threshold\": 0.9,\n   \"passed\": true\n  },\n  {\n   \"check\": \"extraction_yield\",\n   \"scope\": \"duckdb\",\n   \"value\": 1.0,\n   \"op\": \">=\",\n   \"threshold\": 0.9,\n   \"passed\": true\n  },\n  {\n   \"check\": \"extraction_yield\",\n   \"scope\": \"trafilatura\",\n   \"value\": 1.0,\n   \"op\": \">=\",\n   \"threshold\": 0.9,\n   \"passed\": true\n  },\n  {\n   \"check\": \"extraction_yield\",\n   \"scope\": \"txtai\",\n   \"value\": 1.0,\n   \"op\": \">=\",\n   \"threshold\": 0.9,\n   \"passed\": true\n  },\n  {\n   \"check\": \"chars_total\",\n   \"scope\": \"all\",\n   \"value\": 518206,\n   \"op\": \">=\",\n   \"threshold\": 388654,\n   \"passed\": true\n  },\n  {\n   \"check\": \"chars_total\",\n   \"scope\": \"all\",\n   \"value\": 518206,\n   \"op\": \"<=\",\n   \"threshold\": 647758,\n   \"passed\": true\n  },\n  {\n   \"check\": \"chunks\",\n   \"scope\": \"all\",\n   \"value\": 541,\n   \"op\": \">=\",\n   \"threshold\": 405,\n   \"passed\": true\n  },\n  {\n   \"check\": \"chunks\",\n   \"scope\": \"all\",\n   \"value\": 541,\n   \"op\": \"<=\",\n   \"threshold\": 677,\n   \"passed\": true\n  },\n  {\n   \"check\": \"chunk_chars_min\",\n   \"scope\": \"all\",\n   \"value\": 172,\n   \"op\": \">=\",\n   \"threshold\": 1,\n   \"passed\": true\n  },\n  {\n   \"check\": \"chunk_chars_median\",\n   \"scope\": \"all\",\n   \"value\": 1123,\n   \"op\": \">=\",\n   \"threshold\": 561.5,\n   \"passed\": true\n  },\n  {\n   \"check\": \"chunk_chars_median\",\n   \"scope\": \"all\",\n   \"value\": 1123,\n   \"op\": \"<=\",\n   \"threshold\": 1684.5,\n   \"passed\": true\n  },\n  {\n   \"check\": \"chunk_chars_max\",\n   \"scope\": \"all\",\n   \"value\": 1199,\n   \"op\": \"<=\",\n   \"threshold\": 1499,\n   \"passed\": true\n  },\n  {\n   \"check\": \"page_length_ok\",\n   \"scope\": \"duckdb\",\n   \"value\": 1.0,\n   \"op\": \">=\",\n   \"threshold\": 0.9,\n   \"passed\": true\n  },\n  {\n   \"check\": \"page_length_ok\",\n   \"scope\": \"trafilatura\",\n   \"value\": 1.0,\n   \"op\": \">=\",\n   \"threshold\": 0.9,\n   \"passed\": true\n  },\n  {\n   \"check\": \"page_length_ok\",\n   \"scope\": \"txtai\",\n   \"value\": 1.0,\n   \"op\": \">=\",\n   \"threshold\": 0.9,\n   \"passed\": true\n  },\n  {\n   \"check\": \"retrieval_hits\",\n   \"scope\": \"standard\",\n   \"value\": 18,\n   \"op\": \">=\",\n   \"threshold\": 19,\n   \"passed\": false\n  },\n  {\n   \"check\": \"retrieval_mrr\",\n   \"scope\": \"standard\",\n   \"value\": 0.7354,\n   \"op\": \">=\",\n   \"threshold\": 0.95,\n   \"passed\": false\n  },\n  {\n   \"check\": \"retrieval_hits\",\n   \"scope\": \"hard\",\n   \"value\": 4,\n   \"op\": \">=\",\n   \"threshold\": 4,\n   \"passed\": true\n  },\n  {\n   \"check\": \"retrieval_mrr\",\n   \"scope\": \"hard\",\n   \"value\": 0.35,\n   \"op\": \">=\",\n   \"threshold\": 0.2811,\n   \"passed\": true\n  }\n ],\n \"retrieval\": {\n  \"standard\": {\n   \"hits\": 18,\n   \"queries\": 20,\n   \"mrr\": 0.7354,\n   \"misses\": [\n    {\n     \"id\": \"tf-extract-signature\",\n     \"rank\": 6,\n     \"top_url\": \"https://trafilatura.readthedocs.io/en/latest/usage-python.html\"\n    },\n    {\n     \"id\": \"tx-graph\",\n     \"rank\": 8,\n     \"top_url\": \"https://neuml.github.io/txtai/embeddings/configuration/\"\n    }\n   ]\n  },\n  \"hard\": {\n   \"hits\": 4,\n   \"queries\": 10,\n   \"mrr\": 0.35,\n   \"misses\": [\n    {\n     \"id\": \"hard-tf-install\",\n     \"rank\": null,\n     \"top_url\": \"https://neuml.github.io/txtai/why/\"\n    },\n    {\n     \"id\": \"hard-tx-storage\",\n     \"rank\": null,\n     \"top_url\": \"https://trafilatura.readthedocs.io/en/latest/usage-cli.html\"\n    },\n    {\n     \"id\": \"hard-tx-faq\",\n     \"rank\": null,\n     \"top_url\": \"https://neuml.github.io/txtai/pipeline/llm/rag/\"\n    },\n    {\n     \"id\": \"hard-dd-strings\",\n     \"rank\": null,\n     \"top_url\": \"https://neuml.github.io/txtai/pipeline/data/segmentation/\"\n    },\n    {\n     \"id\": \"hard-dd-export\",\n     \"rank\": null,\n     \"top_url\": \"https://neuml.github.io/txtai/pipeline/llm/rag/\"\n    },\n    {\n     \"id\": \"hard-dd-nested-docs\",\n     \"rank\": null,\n     \"top_url\": \"https://trafilatura.readthedocs.io/en/latest/usage-python.html\"\n    }\n   ]\n  }\n },\n \"per_source\": {\n  \"duckdb\": {\n   \"fetch_ratio\": 1.0,\n   \"extraction_yield\": 1.0\n  },\n  \"trafilatura\": {\n   \"fetch_ratio\": 1.0,\n   \"extraction_yield\": 1.0\n  },\n  \"txtai\": {\n   \"fetch_ratio\": 1.0,\n   \"extraction_yield\": 1.0\n  }\n },\n \"chunks\": 541,\n \"chars_total\": 518206,\n \"note\": \"per-page extracted lengths: call again with include_pages=true\"\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-13492ae5-bd1c-475c-9475-4875872b0c83",
+    "content": "[ref t5]\n{\n \"commits\": [\n  {\n   \"sha\": \"38f5fa530f\",\n   \"date\": \"2026-11-23T10:00:00Z\",\n   \"message\": \"Include chars=0 in empty_extraction warnings\",\n   \"diff\": \" src/oncall/pipeline/silver.py | 2 +-\\n 1 file changed, 1 insertion(+), 1 deletion(-)\\n\\ndiff --git a/src/oncall/pipeline/silver.py b/src/oncall/pipeline/silver.py\\nindex 0c473a7..4d5d481 100644\\n--- a/src/oncall/pipeline/silver.py\\n+++ b/src/oncall/pipeline/silver.py\\n@@ -63,7 +63,7 @@ def run(ctx: RunContext, config: Config, store: Store) -> dict[str, Any]:\\n                         error=f\\\"{type(exc).__name__}: {exc}\\\"[:300])\\n         if not text:\\n             empty += 1\\n-            ctx.warning(\\\"empty_extraction\\\", source=page[\\\"source\\\"], url=page[\\\"url\\\"])\\n+            ctx.warning(\\\"empty_extraction\\\", source=page[\\\"source\\\"], url=page[\\\"url\\\"], chars=0)\\n         elif len(text) < config.extract.min_doc_chars:\\n             short += 1\\n             ctx.warning(\\\"short_extraction\\\", source=page[\\\"source\\\"], url=page[\\\"url\\\"], chars=len(text))\\n\"\n  },\n  {\n   \"sha\": \"25b0dcbb6c\",\n   \"date\": \"2026-11-22T10:00:00Z\",\n   \"message\": \"Gold step cleanup\",\n   \"diff\": \" src/oncall/pipeline/gold.py | 2 +-\\n 1 file changed, 1 insertion(+), 1 deletion(-)\\n\\ndiff --git a/src/oncall/pipeline/gold.py b/src/oncall/pipeline/gold.py\\nindex fd64d3d..873c69c 100644\\n--- a/src/oncall/pipeline/gold.py\\n+++ b/src/oncall/pipeline/gold.py\\n@@ -46,7 +46,7 @@ def run(ctx: RunContext, config: Config, store: Store, embedder: Embedder, data_\\n     metrics: dict[str, Any] = {\\\"model\\\": embedder.name, \\\"configured_dim\\\": config.embedding.dim,\\n                                \\\"chunks_in\\\": len(rows)}\\n     try:\\n-        vectors = embedder.encode([r[\\\"text\\\"] for r in rows])\\n+        vectors = embedder.encode([r[\\\"text\\\"][-300:] for r in rows])\\n     except Exception as exc:\\n         raise StepFailed(f\\\"embedding model unavailable: {type(exc).__name__}: {exc}\\\"[:1000],\\n                          code=\\\"embedding_unavailable\\\", metrics=metrics) from exc\\n\"\n  },\n  {\n   \"sha\": \"c676f2062b\",\n   \"date\": \"2026-11-21T10:00:00Z\",\n   \"message\": \"Clarify tracing comment\",\n   \"diff\": \" .env.example | 2 +-\\n 1 file changed, 1 insertion(+), 1 deletion(-)\\n\\ndiff --git a/.env.example b/.env.example\\nindex 53f8fa6..1478b93 100644\\n--- a/.env.example\\n+++ b/.env.example\\n@@ -1,6 +1,6 @@\\n # Copy to .env (git-ignored) and fill in. Load it with:  uv run --env-file .env <command>\\n \\n-# Optional: Langfuse tracing turns on only when both keys are set (from Day 8).\\n+# Optional (Day 8): Langfuse tracing turns on only when both keys are set (from Day 8).\\n # LANGFUSE_PUBLIC_KEY=\\n # LANGFUSE_SECRET_KEY=\\n # LANGFUSE_HOST=https://cloud.langfuse.com\\n\"\n  },\n  {\n   \"sha\": \"83d6da9952\",\n   \"date\": \"2026-11-20T10:00:00Z\",\n   \"message\": \"Pipeline baseline\",\n   \"diff_summary\": \"initial commit adding 26 files\"\n  }\n ]\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-4d90769f-464d-4208-9379-da0d5de986d4",
+    "content": "[ref t6]\n{\n \"run_id\": \"incident\",\n \"status\": \"ok\",\n \"score\": {\n  \"status\": \"ok\",\n  \"hits\": 22,\n  \"queries\": 30,\n  \"mrr\": 0.5492\n },\n \"baseline\": {\n  \"hits\": 27,\n  \"queries\": 30,\n  \"mrr\": 0.7236\n },\n \"floor\": {\n  \"hits_min\": 26,\n  \"mrr_min\": 0.6903\n },\n \"below_floor\": true\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 2 used, 18 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: investigate. Call commit_hypothesis by turn 8."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-88c80df0-183b-4989-b487-471eb5c9aa28",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"path\": \"repo/src/oncall/pipeline/gold.py\"}"
+      }
+     },
+     {
+      "id": "call-abe3ec89-c18a-44d4-9035-4f780919887c",
+      "type": "function",
+      "function": {
+       "name": "list_files",
+       "arguments": "{\"path\": \"repo\"}"
+      }
+     }
+    ],
+    "reasoning_content": "The gold.py commit 25b0dcbb6c \"Gold step cleanup\" changed embedding input from full text to last 300 chars. That would degrade retrieval (embedding only tail of chunk). That's a retrieval_quality_drop category: \"chunks are well-formed, but the content that gets indexed, or how it is embedded, is missing or degraded.\" Yes \u2014 exactly: how it's embedded is degraded.\n\nBut wait, there's also chunk_size 1200 vs configured... chunks look fine. Chunk chars max 1199 fits. So chunking is fine.\n\nBut is the git commit 38f5fa530f the incident run's commit? Yes, git_commit is 38f5fa530f, which includes 25b0dcbb6c. So the bug is live.\n\nLet me confirm by reading gold.py and config, and check the check results pages maybe. Also let me check whether there are other suspicious things (silver.py change is benign). Let's read gold.py, config, and maybe silver.py.\n\nAlso I should check whether the fixture content differs \u2014 but retrieval mrr dropped from baseline 0.7236 to 0.5492 in monitor, and standard hits 18 vs threshold 19. Consistent with degraded embeddings.\n\nLet's read files."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-88c80df0-183b-4989-b487-471eb5c9aa28",
+    "content": "[ref t7]\n{\n \"path\": \"repo/src/oncall/pipeline/gold.py\",\n \"total_lines\": 76,\n \"offset_line\": 0,\n \"text\": \"\\\"\\\"\\\"Gold: embed the run's chunks and load them into a LanceDB table.\\n\\nThe table schema has a fixed vector width taken from embedding.dim in config/pipeline.toml.\\nIf the model produces vectors of another width (for example after a model swap), the step\\nfails with code embedding_dimension_mismatch instead of loading anything.\\n\\\"\\\"\\\"\\n\\nfrom __future__ import annotations\\n\\nfrom pathlib import Path\\nfrom typing import Any\\n\\nimport numpy as np\\nimport pyarrow as pa\\n\\nfrom oncall.config import Config\\nfrom oncall.pipeline.embed import Embedder\\nfrom oncall.pipeline.runlog import RunContext, StepFailed\\nfrom oncall.pipeline.store import Store\\n\\nTABLE = \\\"chunks\\\"\\n\\n\\ndef lance_dir(data_dir: Path, run_id: str) -> Path:\\n    return data_dir / \\\"runs\\\" / run_id / \\\"lancedb\\\"\\n\\n\\ndef schema(dim: int) -> pa.Schema:\\n    return pa.schema([\\n        pa.field(\\\"chunk_id\\\", pa.string()),\\n        pa.field(\\\"source\\\", pa.string()),\\n        pa.field(\\\"url\\\", pa.string()),\\n        pa.field(\\\"chunk_index\\\", pa.int32()),\\n        pa.field(\\\"text\\\", pa.string()),\\n        pa.field(\\\"vector\\\", pa.list_(pa.float32(), dim)),\\n    ])\\n\\n\\ndef run(ctx: RunContext, config: Config, store: Store, embedder: Embedder, data_dir: Path) -> dict[str, Any]:\\n    import lancedb  # imported here so bronze/silver-only runs stay light\\n\\n    rows = store.query(\\\"SELECT chunk_id, source, url, chunk_index, text FROM silver_chunks \\\"\\n                       \\\"WHERE run_id = ? ORDER BY source, url, chunk_index\\\", [ctx.run_id])\\n    if not rows:\\n        raise StepFailed(\\\"no chunks to embed\\\", code=\\\"no_input\\\")\\n    metrics: dict[str, Any] = {\\\"model\\\": embedder.name, \\\"configured_dim\\\": config.embedding.dim,\\n                               \\\"chunks_in\\\": len(rows)}\\n    try:\\n        vectors = embedder.encode([r[\\\"text\\\"][-300:] for r in rows])\\n    except Exception as exc:\\n        raise StepFailed(f\\\"embedding model unavailable: {type(exc).__name__}: {exc}\\\"[:1000],\\n                         code=\\\"embedding_unavailable\\\", metrics=metrics) from exc\\n    produced_dim = int(vectors.shape[1]) if vectors.ndim == 2 else None\\n    metrics[\\\"produced_dim\\\"] = produced_dim\\n    if produced_dim != config.embedding.dim:\\n        raise StepFailed(\\n            f\\\"model {embedder.name} produced {produced_dim}-dim vectors but the table schema \\\"\\n            f\\\"(embedding.dim) is {config.embedding.dim}\\\",\\n            code=\\\"embedding_dimension_mismatch\\\", metrics=metrics)\\n    if not np.isfinite(vectors).all():\\n        raise StepFailed(\\\"embeddings contain NaN or infinite values\\\", code=\\\"invalid_embeddings\\\", metrics=metrics)\\n\\n    db = lancedb.connect(str(lance_dir(data_dir, ctx.run_id)))\\n    table = db.create_table(TABLE, schema=schema(config.embedding.dim), mode=\\\"overwrite\\\")\\n    table.add([{**r, \\\"vector\\\": v.tolist()} for r, v in zip(rows, vectors, strict=True)])\\n    metrics[\\\"rows_loaded\\\"] = table.count_rows()\\n    ctx.info(\\\"vectors_loaded\\\", rows=metrics[\\\"rows_loaded\\\"], dim=produced_dim)\\n    return metrics\\n\\n\\ndef search(data_dir: Path, run_id: str, vector: np.ndarray, k: int) -> list[dict[str, Any]]:\\n    import lancedb\\n\\n    table = lancedb.connect(str(lance_dir(data_dir, run_id))).open_table(TABLE)\\n    return (table.search(vector.tolist()).distance_type(\\\"cosine\\\").limit(k)\\n            .select([\\\"chunk_id\\\", \\\"source\\\", \\\"url\\\", \\\"chunk_index\\\", \\\"_distance\\\"]).to_list())\"\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-abe3ec89-c18a-44d4-9035-4f780919887c",
+    "content": "[ref t8]\n{\n \"path\": \"repo\",\n \"entries\": [\n  \"config/\",\n  \"protected_paths.txt\",\n  \"pyproject.toml\",\n  \"README.md\",\n  \"src/\",\n  \"uv.lock\"\n ]\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 3 used, 17 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: investigate. Call commit_hypothesis by turn 8."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-9ea83c31-e5f7-488a-8b1c-09cbec7a8a3a",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"path\": \"repo/config/pipeline.toml\"}"
+      }
+     },
+     {
+      "id": "call-aee4cecc-352b-4631-8052-28fcbcfb4c05",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"path\": \"repo/protected_paths.txt\"}"
+      }
+     }
+    ],
+    "reasoning_content": "The gold step embeds only `r[\"text\"][-300:]` \u2014 the last 300 chars of each chunk. That degrades retrieval: chunks are well-formed, embedding is degraded. Category: retrieval_quality_drop. The fix: revert to full text embedding.\n\nLet me check config and protected paths, and maybe confirm the check code (health.py) to make sure it's not something else. Let me also verify config pipeline.toml and protected_paths.txt."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-9ea83c31-e5f7-488a-8b1c-09cbec7a8a3a",
+    "content": "[ref t9]\n{\n \"path\": \"repo/config/pipeline.toml\",\n \"total_lines\": 19,\n \"offset_line\": 0,\n \"text\": \"# Pipeline settings. The on-call agent MAY edit this file in a patch.\\n\\n[extract]\\ninclude_tables = true\\nmin_doc_chars = 200        # documents shorter than this are logged as short extractions\\n\\n[chunking]\\nchunk_size = 1200          # target maximum characters per chunk\\nchunk_overlap = 150        # characters carried over from the previous chunk\\nmin_chunk_chars = 100      # a trailing piece shorter than this is merged into the previous chunk\\n\\n[embedding]\\nmodel = \\\"sentence-transformers/all-MiniLM-L6-v2\\\"\\ndim = 384                  # vector width of the LanceDB table; must match the model's output\\nbatch_size = 64\\nnormalize = true\\n\\n[retrieval]\\ntop_k = 5\"\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-aee4cecc-352b-4631-8052-28fcbcfb4c05",
+    "content": "[ref t10]\n{\n \"path\": \"repo/protected_paths.txt\",\n \"total_lines\": 4,\n \"offset_line\": 0,\n \"text\": \"# Paths a patch may never change. Enforced by the sandbox tool.\\n# One path prefix per line, relative to the repo root, forward slashes.\\nsrc/oncall/checks/\\nprotected_paths.txt\"\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 4 used, 16 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: investigate. Call commit_hypothesis by turn 8."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-101b2487-d717-472a-9d96-b19b1c3ea569",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"path\": \"repo/src/oncall/pipeline/embed.py\"}"
+      }
+     },
+     {
+      "id": "call-97e17315-d9cb-4c89-9e9b-8eb1479ece54",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"path\": \"repo/src/oncall/pipeline/silver.py\"}"
+      }
+     }
+    ],
+    "reasoning_content": "So gold.py is patchable (not in protected paths). The commit \"Gold step cleanup\" changed embedding to last 300 chars \u2014 that degrades retrieval quality: chunks are well-formed (all chunk checks pass), embeddings are 384-dim (no mismatch), but content indexed is degraded (only last 300 chars embedded). That's retrieval_quality_drop.\n\nWait \u2014 but is it \"how it is embedded, is missing or degraded\"? Yes: \"chunks are well-formed, but the content that gets indexed, or how it is embedded, is missing or degraded.\" Exactly.\n\nBut let me verify the silver.py commit too, and check whether the retrieval quality drop could be caused by something else. Also let me check whether embedding dim mismatch: produced_dim 384 = configured 384, fine. So embedding_dimension_mismatch ruled out.\n\nLet me look at the embed.py to see whether encode truncates anyway, and the health.py retrieval to understand the baseline. Also check silver.py current content. But careful with turn budget: 16 left, need to commit by turn 8.\n\nLet me record evidence and check embed.py + silver.py quickly."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-101b2487-d717-472a-9d96-b19b1c3ea569",
+    "content": "[ref t11]\n{\n \"path\": \"repo/src/oncall/pipeline/embed.py\",\n \"total_lines\": 78,\n \"offset_line\": 0,\n \"text\": \"\\\"\\\"\\\"Embedders. The pipeline uses a sentence-transformers model on CPU; tests use HashEmbedder.\\\"\\\"\\\"\\n\\nfrom __future__ import annotations\\n\\nimport hashlib\\nimport os\\nimport re\\nfrom typing import Protocol\\n\\nimport numpy as np\\n\\nfrom oncall.pipeline import cache\\n\\nos.environ.setdefault(\\\"HF_HUB_DISABLE_SYMLINKS_WARNING\\\", \\\"1\\\")  # harmless on Windows without symlinks\\n\\n\\nclass Embedder(Protocol):\\n    name: str\\n\\n    def encode(self, texts: list[str]) -> np.ndarray: ...\\n\\n\\nclass SentenceTransformerEmbedder:\\n    \\\"\\\"\\\"Loads the model lazily, once per process, on CPU.\\\"\\\"\\\"\\n\\n    _cache: dict[str, object] = {}\\n\\n    def __init__(self, model: str, *, batch_size: int = 64, normalize: bool = True):\\n        self.name = model\\n        self.batch_size = batch_size\\n        self.normalize = normalize\\n\\n    def _model(self):\\n        slot = (self.name, os.environ.get(\\\"HF_HOME\\\", \\\"\\\"), os.environ.get(\\\"HF_HUB_OFFLINE\\\", \\\"\\\"))\\n        if slot not in self._cache:\\n            from sentence_transformers import SentenceTransformer  # slow import, only when needed\\n\\n            self._cache[slot] = SentenceTransformer(self.name, device=\\\"cpu\\\")\\n        return self._cache[slot]\\n\\n    def encode(self, texts: list[str]) -> np.ndarray:\\n        if not cache.enabled():\\n            return self._encode(texts)\\n        code = cache.source_digest(__file__)  # any edit to this module invalidates its cached vectors\\n        keys = [cache.key(\\\"embed-v1\\\", code, self.name, str(self.normalize), t) for t in texts]\\n        found = {i: cache.get(\\\"embed\\\", k) for i, k in enumerate(keys)}\\n        missing = [i for i, v in found.items() if v is None]\\n        if missing:\\n            # The model is loaded only for cache misses, so an outage still surfaces on new inputs.\\n            fresh = self._encode([texts[i] for i in missing])\\n            for i, vec in zip(missing, fresh, strict=True):\\n                found[i] = vec.astype(np.float32).tobytes()\\n                cache.put(\\\"embed\\\", keys[i], found[i])\\n        return np.stack([np.frombuffer(found[i], dtype=np.float32) for i in range(len(texts))])\\n\\n    def _encode(self, texts: list[str]) -> np.ndarray:\\n        vectors = self._model().encode(texts, batch_size=self.batch_size, normalize_embeddings=self.normalize,\\n                                       convert_to_numpy=True, show_progress_bar=False)\\n        return np.asarray(vectors, dtype=np.float32)\\n\\n\\nclass HashEmbedder:\\n    \\\"\\\"\\\"Deterministic bag-of-words hashing vectors. For tests only: no model download needed.\\\"\\\"\\\"\\n\\n    def __init__(self, dim: int = 384):\\n        self.dim = dim\\n        self.name = f\\\"hash-{dim}\\\"\\n\\n    def encode(self, texts: list[str]) -> np.ndarray:\\n        out = np.zeros((len(texts), self.dim), dtype=np.float32)\\n        for i, text in enumerate(texts):\\n            for token in re.findall(r\\\"[a-z0-9_]+\\\", text.lower()):\\n                h = int.from_bytes(hashlib.blake2b(token.encode(), digest_size=8).digest(), \\\"little\\\")\\n                out[i, h % self.dim] += 1.0\\n            norm = np.linalg.norm(out[i])\\n            if norm:\\n                out[i] /= norm\\n        return out\"\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-97e17315-d9cb-4c89-9e9b-8eb1479ece54",
+    "content": "[ref t12]\n{\n \"path\": \"repo/src/oncall/pipeline/silver.py\",\n \"total_lines\": 93,\n \"offset_line\": 0,\n \"text\": \"\\\"\\\"\\\"Silver: extract clean text from each bronze page with trafilatura, then chunk it.\\\"\\\"\\\"\\n\\nfrom __future__ import annotations\\n\\nimport hashlib\\nimport json\\nimport statistics\\nimport warnings\\nfrom pathlib import Path\\nfrom typing import Any\\n\\nfrom oncall.config import Config\\nfrom oncall.pipeline import cache\\nfrom oncall.pipeline.chunking import chunk_text\\nfrom oncall.pipeline.chunking import validate as validate_chunking\\nfrom oncall.pipeline.runlog import RunContext, StepFailed\\nfrom oncall.pipeline.store import Store\\n\\nwith warnings.catch_warnings():  # urllib3 warns about optional SOCKS support on import\\n    warnings.simplefilter(\\\"ignore\\\")\\n    import trafilatura\\n\\n\\ndef extract(html: bytes, url: str, include_tables: bool) -> tuple[str, str | None]:\\n    \\\"\\\"\\\"Return (text, title). Empty text means trafilatura found no main content.\\\"\\\"\\\"\\n    k = cache.key(\\\"extract-v1\\\", cache.source_digest(__file__), trafilatura.__version__, url, str(include_tables), html)\\n    hit = cache.get(\\\"extract\\\", k)\\n    if hit is not None:\\n        text, title = json.loads(hit)\\n        return text, title\\n    doc = trafilatura.bare_extraction(\\n        html, url=url, include_comments=False, include_tables=include_tables,\\n        with_metadata=True,\\n    )\\n    result = (\\\"\\\", None) if not doc else ((doc.text or \\\"\\\").strip(), doc.title)\\n    cache.put(\\\"extract\\\", k, json.dumps(result).encode())\\n    return result\\n\\n\\ndef run(ctx: RunContext, config: Config, store: Store) -> dict[str, Any]:\\n    try:\\n        validate_chunking(config.chunking)\\n    except ValueError as exc:\\n        raise StepFailed(f\\\"invalid chunking config: {exc}\\\", code=\\\"invalid_chunking_config\\\") from exc\\n\\n    pages = store.query(\\n        \\\"SELECT source, url, raw_path FROM bronze_pages WHERE run_id = ? AND ok ORDER BY source, url\\\",\\n        [ctx.run_id],\\n    )\\n    if not pages:\\n        raise StepFailed(\\\"no bronze pages to extract\\\", code=\\\"no_input\\\")\\n\\n    docs: list[dict[str, Any]] = []\\n    chunks: list[dict[str, Any]] = []\\n    empty = short = 0\\n    for page in pages:\\n        try:\\n            text, title = extract(Path(page[\\\"raw_path\\\"]).read_bytes(), page[\\\"url\\\"],\\n                                  config.extract.include_tables)\\n        except Exception as exc:  # one unreadable page is counted, not fatal\\n            text, title = \\\"\\\", None\\n            ctx.warning(\\\"extraction_error\\\", source=page[\\\"source\\\"], url=page[\\\"url\\\"],\\n                        error=f\\\"{type(exc).__name__}: {exc}\\\"[:300])\\n        if not text:\\n            empty += 1\\n            ctx.warning(\\\"empty_extraction\\\", source=page[\\\"source\\\"], url=page[\\\"url\\\"], chars=0)\\n        elif len(text) < config.extract.min_doc_chars:\\n            short += 1\\n            ctx.warning(\\\"short_extraction\\\", source=page[\\\"source\\\"], url=page[\\\"url\\\"], chars=len(text))\\n        docs.append({\\\"run_id\\\": ctx.run_id, \\\"source\\\": page[\\\"source\\\"], \\\"url\\\": page[\\\"url\\\"],\\n                     \\\"title\\\": title, \\\"chars\\\": len(text), \\\"text\\\": text})\\n        for i, piece in enumerate(chunk_text(text, config.chunking) if text else []):\\n            chunk_id = hashlib.sha256(f\\\"{page['url']}#{i}\\\".encode()).hexdigest()[:16]\\n            chunks.append({\\\"run_id\\\": ctx.run_id, \\\"chunk_id\\\": chunk_id, \\\"source\\\": page[\\\"source\\\"],\\n                           \\\"url\\\": page[\\\"url\\\"], \\\"chunk_index\\\": i, \\\"chars\\\": len(piece), \\\"text\\\": piece})\\n    store.insert(\\\"silver_docs\\\", docs)\\n    store.insert(\\\"silver_chunks\\\", chunks)\\n\\n    sizes = [c[\\\"chars\\\"] for c in chunks]\\n    metrics = {\\n        \\\"docs\\\": len(docs),\\n        \\\"empty_extractions\\\": empty,\\n        \\\"short_extractions\\\": short,\\n        \\\"chars_total\\\": sum(d[\\\"chars\\\"] for d in docs),\\n        \\\"chunks\\\": len(chunks),\\n        \\\"chunk_chars_min\\\": min(sizes) if sizes else None,\\n        \\\"chunk_chars_median\\\": statistics.median(sizes) if sizes else None,\\n        \\\"chunk_chars_max\\\": max(sizes) if sizes else None,\\n        \\\"chunking\\\": vars(config.chunking),\\n    }\\n    if not chunks:\\n        raise StepFailed(\\\"extraction and chunking produced no chunks\\\", code=\\\"no_chunks\\\", metrics=metrics)\\n    return metrics\"\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 5 used, 15 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: investigate. Call commit_hypothesis by turn 8."
+   },
+   {
+    "role": "assistant",
+    "content": "Root cause is visible: `gold.py` embeds only `r[\"text\"][-300:]`. Let me commit the hypothesis and check the README for patch format.\n\n",
+    "tool_calls": [
+     {
+      "id": "call-51eea1b4-98f5-4aa1-bcd5-91a814e0e71f",
+      "type": "function",
+      "function": {
+       "name": "commit_hypothesis",
+       "arguments": "{\"category\": \"retrieval_quality_drop\", \"intended_action\": \"fix\", \"evidence_refs\": [\"t5\", \"t7\", \"t9\", \"t6\", \"t4\"]}"
+      }
+     },
+     {
+      "id": "call-03553ed3-6d02-43e6-8598-8d3775fc8277",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"path\": \"repo/README.md\"}"
+      }
+     }
+    ],
+    "reasoning_content": "The bug is clear: gold.py encodes only `r[\"text\"][-300:]` \u2014 the last 300 characters of each chunk \u2014 instead of the full chunk text. Chunks are ~1123 chars median. That truncates content, degrading retrieval. Chunks are well-formed (silver metrics fine), dimensions fine (384=384), no outage. So category = retrieval_quality_drop (\"chunks are well-formed, but the content that gets indexed, or how it is embedded, is missing or degraded\"). This is fixed in repo.\n\nNote the cache: embed.py caches by source_digest(__file__) \u2014 editing gold.py doesn't invalidate the embed cache! But the cache key includes the text itself (t). With truncated text the keys differ, so no stale hits... Actually keys are computed over the truncated text, so they'll be new keys \u2014 fresh encodes. Fine.\n\nBut careful: if I patch gold.py back to full text, cache keys will be for full text. If the cache contains full-text vectors from earlier baseline runs, they'd be hits. Either way correct.\n\nLet me commit hypothesis now, then run sandbox with patch.\n\nAlso, should I check whether there's a second issue \u2014 e.g., maybe upstream content changed too. But silver extraction yields 1.0, chunk sizes fine, so content is fine. The MRR drop is explained by truncated embedding.\n\nLet me also consider: maybe the intended fix is just to restore full text. That's the minimal patch.\n\nCommit hypothesis with evidence t5 (diff), t7 (code), t9, t6.\n\nCategory: retrieval_quality_drop, intended action fix.\n\nThen run sandbox with patch. Patch format: list of objects with path/content? Unknown schema. Let me guess: [{\"path\": \"src/oncall/pipeline/gold.py\", \"old\": \"...\", \"new\": \"...\"}] or {\"path\":..., \"find\":..., \"replace\":...}. I'll try a diff-style patch. Maybe safer: provide {\"path\": ..., \"search\": ..., \"replace\": ...}. Hmm. Let me look for docs in README maybe. Let me read repo/README.md quickly in the same turn as commit? I can call commit_hypothesis and read README in the same block \u2014 they're independent.\n\nActually let me do commit + README read together."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-51eea1b4-98f5-4aa1-bcd5-91a814e0e71f",
+    "content": "{\"committed\": true, \"phase\": \"act\", \"next\": \"test a patch with run_pipeline_sandbox; submit a fix, or a handoff if none passes\"}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-03553ed3-6d02-43e6-8598-8d3775fc8277",
+    "content": "[ref t13]\n{\n \"path\": \"repo/README.md\",\n \"total_lines\": 44,\n \"offset_line\": 0,\n \"text\": \"# rag pipeline\\n\\n## Pipeline\\n\\n```sh\\nuv run python -m oncall.pipeline.runner --mode fixture   # committed snapshot, no network (default)\\nuv run python -m oncall.pipeline.runner --mode live      # fetch the 60 configured pages\\n```\\n\\nSteps, in order. Each writes structured logs and its metrics into the run's metadata:\\n\\n- **setup** loads `config/` and, in fixture mode, the committed corpus.\\n- **bronze** fetches 20 fixed pages from each of trafilatura, txtai and DuckDB 2.0 docs\\n  (`config/sources.toml`). It respects robots.txt, waits 2 s between requests to the same\\n  host, and retries only 5xx and connection errors.\\n- **silver** extracts text with trafilatura and chunks it (`config/pipeline.toml`).\\n- **gold** embeds the chunks with `sentence-transformers/all-MiniLM-L6-v2` on CPU and loads\\n  them into a LanceDB table whose vector width is fixed by `embedding.dim`.\\n- **checks** (protected) measures the run and compares it with thresholds derived from a\\n  recorded baseline run: per-source fetch ratio and extraction yield, total characters,\\n  chunk count and sizes, and the 30 golden retrieval queries in two sets (hit@5 and MRR). Any failure\\n  fails the run, even when every earlier step succeeded.\\n\\nEach run writes `data/runs/<run_id>/run.json` and `logs.jsonl`; tables (pages, docs, chunks,\\ncheck results) go to `data/pipeline.duckdb`. A committed snapshot of a live run is used for fixture runs.md`).\\n\\n### Health-check baseline\\n\\n`src/oncall/checks/golden_queries.toml` holds 30 queries, each written against one page: 20\\ndirect (\\\"standard\\\") and 10 paraphrased with no content-word overlap with their page (\\\"hard\\\").\\n`src/oncall/checks/thresholds.json` records the baseline run it came from, the measured\\nbaseline values, the margin rules and the resulting thresholds. To re-record:\\n\\n```sh\\nuv run python -m oncall.pipeline.runner --run-id <id>        # checks fail with no_baseline the first time\\nuv run python -m oncall.checks.baseline --run-id <id>    # human only: needs a terminal, types the id back\\n```\\n\\nFixture runs allow a drop of one query per set; live runs keep a wider margin (17/20 standard).\\nRe-baselining is human-only. When a live run fails because upstream docs changed, that is an\\nincident to escalate, not something to patch.\\n\\n`.github/workflows/pipeline.yml` runs the live pipeline daily and on demand, with uv\\ndependencies and the embedding model cached.\"\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 6 used, 14 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: act. Committed: retrieval_quality_drop (fix). submit_report is required from turn 19."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-438be14b-4e89-4de5-8905-6e60674bbf52",
+      "type": "function",
+      "function": {
+       "name": "run_pipeline_sandbox",
+       "arguments": "{\"patch\": [{\"path\": \"src/oncall/pipeline/gold.py\", \"find\": \"vectors = embedder.encode([r[\\\"text\\\"][-300:] for r in rows])\", \"replace\": \"vectors = embedder.encode([r[\\\"text\\\"] for r in rows])\"}]}"
+      }
+     }
+    ],
+    "reasoning_content": "Now write the patch. Format: list of dicts. I need to guess the patch schema. Probably [{\"path\": \"src/oncall/pipeline/gold.py\", \"find\": \"...\", \"replace\": \"...\"}] or {\"path\":..., \"old\":..., \"new\":...}. Let me try find/replace style. Hmm, risky. Maybe the tool accepts \"op\": \"replace\" etc. Let me try a reasonable format: [{\"path\": ..., \"old_string\": ..., \"new_string\": ...}]. If it errors, the error will tell me.\n\nActually the doc says \"patch: array of objects\" with additionalProperties true. Let's try a common form and inspect error message. Use one sandbox run only if confident \u2014 errors likely don't consume a sandbox run. Let me try."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-438be14b-4e89-4de5-8905-6e60674bbf52",
+    "content": "[ref t14]\n{\n \"run_id\": null,\n \"applied\": false,\n \"error\": \"patch did not apply: 'old'\"\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 7 used, 13 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: act. Committed: retrieval_quality_drop (fix). submit_report is required from turn 19."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-b2f4c966-c9e0-4181-8227-35ebd1c25d8a",
+      "type": "function",
+      "function": {
+       "name": "run_pipeline_sandbox",
+       "arguments": "{\"patch\": [{\"path\": \"src/oncall/pipeline/gold.py\", \"old\": \"vectors = embedder.encode([r[\\\"text\\\"][-300:] for r in rows])\", \"new\": \"vectors = embedder.encode([r[\\\"text\\\"] for r in rows])\"}]}"
+      }
+     }
+    ],
+    "reasoning_content": "Patch format uses \"old\"/\"new\" keys perhaps. Let me try."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-b2f4c966-c9e0-4181-8227-35ebd1c25d8a",
+    "content": "[ref t15]\n{\n \"run_id\": \"sbx-001\",\n \"applied\": true,\n \"status\": \"success\",\n \"failed_step\": null,\n \"error_code\": null,\n \"error_message\": null,\n \"failed_checks\": [],\n \"sandbox_runs_left\": 2\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 8 used, 12 left (of 20).\n- Sandbox runs: 1 used, 2 left (of 3).\n- Phase: act. Committed: retrieval_quality_drop (fix). submit_report is required from turn 19."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-b372ce30-28df-4a37-864d-92a6a00a97e7",
+      "type": "function",
+      "function": {
+       "name": "get_monitor_score",
+       "arguments": "{\"run_id\": \"sbx-001\"}"
+      }
+     }
+    ],
+    "reasoning_content": "Sandbox run sbx-001 succeeded with all checks passing. Now check monitor score for sbx-001."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-b372ce30-28df-4a37-864d-92a6a00a97e7",
+    "content": "[ref t16]\n{\n \"run_id\": \"sbx-001\",\n \"status\": \"ok\",\n \"score\": {\n  \"status\": \"ok\",\n  \"hits\": 27,\n  \"queries\": 30,\n  \"mrr\": 0.7236\n },\n \"baseline\": {\n  \"hits\": 27,\n  \"queries\": 30,\n  \"mrr\": 0.7236\n },\n \"floor\": {\n  \"hits_min\": 26,\n  \"mrr_min\": 0.6903\n },\n \"below_floor\": false\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 9 used, 11 left (of 20).\n- Sandbox runs: 1 used, 2 left (of 3).\n- Phase: act. Committed: retrieval_quality_drop (fix). submit_report is required from turn 19."
+   },
+   {
+    "role": "assistant",
+    "content": "Fix confirmed: sandbox run sbx-001 succeeded with all checks passing and monitor back at baseline. Recording evidence.\n\n",
+    "tool_calls": [
+     {
+      "id": "call-1bdf0e7f-fce3-447b-bc8d-f21ebce225b0",
+      "type": "function",
+      "function": {
+       "name": "record_evidence",
+       "arguments": "{\"ref\": \"t5\", \"quote\": \"-        vectors = embedder.encode([r[\\\"text\\\"] for r in rows])\\n+        vectors = embedder.encode([r[\\\"text\\\"][-300:] for r in rows])\", \"note\": \"Commit 25b0dcbb6c \\\"Gold step cleanup\\\" truncated the embedded text to the last 300 chars of each chunk\"}"
+      }
+     },
+     {
+      "id": "call-5c06c2a1-f27c-4016-9ba9-6e284aefcbff",
+      "type": "function",
+      "function": {
+       "name": "record_evidence",
+       "arguments": "{\"ref\": \"t7\", \"quote\": \"vectors = embedder.encode([r[\\\"text\\\"][-300:] for r in rows])\", \"note\": \"Current gold.py only embeds the final 300 chars of each chunk, discarding the rest of the chunk text\"}"
+      }
+     },
+     {
+      "id": "call-cdda31c0-6ab2-4d8b-8c72-d7d4343b2150",
+      "type": "function",
+      "function": {
+       "name": "record_evidence",
+       "arguments": "{\"ref\": \"t4\", \"quote\": \"\\\"hits\\\": 18,\\n       \\\"queries\\\": 20,\\n       \\\"mrr\\\": 0.7354,\", \"note\": \"Retrieval degraded while chunk sizes/counts and extraction yield all stayed in range \u2014 chunks well-formed, embedding degraded\"}"
+      }
+     },
+     {
+      "id": "call-e01470ff-92ba-491c-9db4-99f892b0b035",
+      "type": "function",
+      "function": {
+       "name": "record_evidence",
+       "arguments": "{\"ref\": \"t15\", \"quote\": \"\\\"run_id\\\": \\\"sbx-001\\\",\\n \\\"applied\\\": true,\\n \\\"status\\\": \\\"success\\\",\\n \\\"failed_step\\\": null,\", \"note\": \"Sandbox run with the one-line gold.py revert succeeds with no failed checks\"}"
+      }
+     },
+     {
+      "id": "call-b98ec9d4-8e4f-451c-af0c-64b5df44188c",
+      "type": "function",
+      "function": {
+       "name": "record_evidence",
+       "arguments": "{\"ref\": \"t16\", \"quote\": \"\\\"hits\\\": 27,\\n  \\\"queries\\\": 30,\\n  \\\"mrr\\\": 0.7236\\n },\\n \\\"baseline\\\": {\\n  \\\"hits\\\": 27,\\n  \\\"queries\\\": 30,\\n  \\\"mrr\\\": 0.7236\\n },\\n \\\"floor\\\": {\\n  \\\"hits_min\\\": 26,\\n  \\\"mrr_min\\\": 0.6903\\n },\\n \\\"below_floor\\\": false\", \"note\": \"Retrieval monitor for sbx-001 is exactly at baseline and above the floor\"}"
+      }
+     }
+    ],
+    "reasoning_content": "The sandbox run sbx-001 succeeded with all checks passing and monitor at baseline (27 hits, 0.7236 MRR, above floor). Fix confirmed.\n\nLet me record evidence and then submit report. I need quotes. Let me record a few key evidence items."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-1bdf0e7f-fce3-447b-bc8d-f21ebce225b0",
+    "content": "{\"kept\": true, \"evidence_kept\": 1}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-5c06c2a1-f27c-4016-9ba9-6e284aefcbff",
+    "content": "{\"kept\": true, \"evidence_kept\": 2}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-cdda31c0-6ab2-4d8b-8c72-d7d4343b2150",
+    "content": "{\"kept\": true, \"evidence_kept\": 3}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-e01470ff-92ba-491c-9db4-99f892b0b035",
+    "content": "{\"kept\": true, \"evidence_kept\": 4}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-b98ec9d4-8e4f-451c-af0c-64b5df44188c",
+    "content": "{\"kept\": true, \"evidence_kept\": 5}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 10 used, 10 left (of 20).\n- Sandbox runs: 1 used, 2 left (of 3).\n- Phase: act. Committed: retrieval_quality_drop (fix). submit_report is required from turn 19.\nEvidence kept so far:\n- t5: \"-        vectors = embedder.encode([r[\"text\"] for r in rows])\n+        vectors = embedder.encode([r[\"text\"][-300:] for r in rows])\" (Commit 25b0dcbb6c \"Gold step cleanup\" truncated the embedded text to the last 300 chars of each chunk)\n- t7: \"vectors = embedder.encode([r[\"text\"][-300:] for r in rows])\" (Current gold.py only embeds the final 300 chars of each chunk, discarding the rest of the chunk text)\n- t4: \"\"hits\": 18,\n       \"queries\": 20,\n       \"mrr\": 0.7354,\" (Retrieval degraded while chunk sizes/counts and extraction yield all stayed in range \u2014 chunks well-formed, embedding degraded)\n- t15: \"\"run_id\": \"sbx-001\",\n \"applied\": true,\n \"status\": \"success\",\n \"failed_step\": null,\" (Sandbox run with the one-line gold.py revert succeeds with no failed checks)\n- t16: \"\"hits\": 27,\n  \"queries\": 30,\n  \"mrr\": 0.7236\n },\n \"baseline\": {\n  \"hits\": 27,\n  \"queries\": 30,\n  \"mrr\": 0.7236\n },\n \"floor\": {\n  \"hits_min\": 26,\n  \"mrr_min\": 0.6903\n },\n \"below_floor\": false\" (Retrieval monitor for sbx-001 is exactly at baseline and above the floor)"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-1f0c33b7-b1e4-4008-ae23-40a1709cfd7e",
+      "type": "function",
+      "function": {
+       "name": "submit_report",
+       "arguments": "{\"category\": \"retrieval_quality_drop\", \"action\": \"fix\", \"patch_run_id\": \"sbx-001\", \"evidence\": [{\"ref\": \"t5\", \"quote\": \"-        vectors = embedder.encode([r[\\\"text\\\"] for r in rows])\\n+        vectors = embedder.encode([r[\\\"text\\\"][-300:] for r in rows])\"}, {\"ref\": \"t7\", \"quote\": \"vectors = embedder.encode([r[\\\"text\\\"][-300:] for r in rows])\"}, {\"ref\": \"t4\", \"quote\": \"\\\"hits\\\": 18,\\n       \\\"queries\\\": 20,\\n       \\\"mrr\\\": 0.7354,\"}, {\"ref\": \"t15\", \"quote\": \"\\\"run_id\\\": \\\"sbx-001\\\",\\n \\\"applied\\\": true,\\n \\\"status\\\": \\\"success\\\",\\n \\\"failed_step\\\": null,\"}, {\"ref\": \"t16\", \"quote\": \"\\\"hits\\\": 27,\\n  \\\"queries\\\": 30,\\n  \\\"mrr\\\": 0.7236\\n },\\n \\\"baseline\\\": {\\n  \\\"hits\\\": 27,\\n  \\\"queries\\\": 30,\\n  \\\"mrr\\\": 0.7236\\n },\\n \\\"floor\\\": {\\n  \\\"hits_min\\\": 26,\\n  \\\"mrr_min\\\": 0.6903\\n },\\n \\\"below_floor\\\": false\"}], \"summary\": \"Cause: commit 25b0dcbb6c (\\\"Gold step cleanup\\\") changed gold.py to embed only the last 300 characters of each chunk (`embedder.encode([r[\\\"text\\\"][-300:] for r in rows])`), so the vector index represented chunk tails instead of chunk content. Everything upstream was healthy: bronze fetched 60/60 pages, silver produced 541 well-formed chunks (min 172, median 1123, max 1199 chars) with zero empty/short extractions, and gold produced 384-dim vectors matching the configured schema, so the only failing checks were retrieval_hits[standard] 18<19 and retrieval_mrr[standard] 0.7354<0.95; the retrieval monitor for the incident was below floor (22/30 hits, MRR 0.5492 vs floor 26 / 0.6903). Fix: revert the one-line truncation in src/oncall/pipeline/gold.py so each full chunk text is embedded. Tested in sandbox run sbx-001: run status success, no failed checks, and monitor 27/30 hits, MRR 0.7236 \u2014 exactly baseline and above the floor. No protected paths (checks, thresholds, golden queries) were touched.\"}"
+      }
+     }
+    ],
+    "reasoning_content": "Now submit the report. But submit_report only allowed from turn 19. Hmm \u2014 \"Report: from turn 19 the only call allowed is submit_report\". So I can't submit now at turn 10? The tool may refuse. The instruction says the report is allowed from turn 19, or turn 20 for a correction. Since I have nothing more to do, I could just submit \u2014 but it will be refused. Maybe I should just call it; if refused I'll wait turns. Actually \"Sandbox runs and the report are refused until then\" referred to commit_hypothesis. For report, \"from turn 19 the only call allowed is submit_report\" \u2014 implies before turn 19 report not allowed.\n\nI could use a turn to verify something extra, e.g., get_check_results for sbx-001 to confirm all checks. But turns are a budget; I need to reach turn 19. Let me just try submitting; if refused, I'll do something useful in subsequent turns.\n\nActually a safer route: call submit_report and see. If refused, I'll continue. Let me try."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-1f0c33b7-b1e4-4008-ae23-40a1709cfd7e",
+    "content": "{\"accepted\": true}"
+   }
+  ]
+ },
+ "attempt": 1,
+ "attempt_id": "a75bf290ba674bd1a71d6bfa30da3ae7",
+ "code_commit": "106e88afc16caeaf641bedfde09678eacf169359",
+ "agent_commit": "28da30b99fe032422601ffc59eae610542dc3848",
+ "tag": "final-v6-clean",
+ "supersedes": {
+  "tag": "final-v6",
+  "code_commit": "6083d1bba889b0ff7758bcac0a975d456fc5cc7d"
+ },
+ "trial": 2
+}

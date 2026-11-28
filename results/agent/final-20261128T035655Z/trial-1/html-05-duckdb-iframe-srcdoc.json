@@ -1,0 +1,1808 @@
+{
+ "case_id": "html-05-duckdb-iframe-srcdoc",
+ "split": "validation",
+ "category": "html_structure_change",
+ "expected_action": "fix",
+ "severity": null,
+ "alert_kind": "checks_failed",
+ "outcome": "fixed",
+ "cap": null,
+ "error": null,
+ "diagnosis_correct": true,
+ "action_correct": true,
+ "verification": {
+  "correct": true,
+  "wrong_fix": false,
+  "visible_passed": true,
+  "case_verified": true,
+  "hidden_and_case_passed": true,
+  "run_status": "success",
+  "failed_steps": [],
+  "hidden": {
+   "hits": 26,
+   "mrr": 0.6867,
+   "passed": true
+  },
+  "monitor_alert": null,
+  "expectations": [
+   {
+    "metric": "check:page_length_ok[duckdb]",
+    "op": "==",
+    "actual": true,
+    "target": true,
+    "passed": true
+   },
+   {
+    "metric": "checks.measurements.per_source.duckdb.extraction_yield",
+    "op": ">=",
+    "actual": 1.0,
+    "target": 0.95,
+    "passed": true
+   }
+  ]
+ },
+ "incident_seconds": 430.5,
+ "agent": {
+  "outcome": "report",
+  "cap": null,
+  "error": null,
+  "caps": {
+   "max_turns": 20,
+   "max_sandbox_runs": 3,
+   "wall_clock_s": 1200,
+   "max_calls_per_turn": 8,
+   "max_tokens": 16384,
+   "context_chars": 200000,
+   "phases": true,
+   "commit_by_turn": 8,
+   "report_by_turn": 19
+  },
+  "prompt_version": "v6",
+  "report": {
+   "category": "html_structure_change",
+   "action": "fix",
+   "patch_run_id": "sbx-001",
+   "evidence": [
+    {
+     "ref": "t3",
+     "quote": "\"/docs/2.0/sql/statements/attach.html\": 58,"
+    },
+    {
+     "ref": "t2",
+     "quote": "\"pages_ok\": 60,"
+    },
+    {
+     "ref": "t21",
+     "quote": "<iframe class=\"doc-frame\" title=\"content\" srcdoc=\"&lt;main&gt;"
+    },
+    {
+     "ref": "t25",
+     "quote": "\"run_id\": \"sbx-001\",\n \"applied\": true,\n \"status\": \"success\","
+    },
+    {
+     "ref": "t27",
+     "quote": "\"extraction_yield\",\n  \"scope\": \"duckdb\",\n  \"value\": 1.0,"
+    },
+    {
+     "ref": "t26",
+     "quote": "\"hits\": 27,\n  \"queries\": 30,\n  \"mrr\": 0.7236\n },\n \"baseline\": {"
+    }
+   ],
+   "summary": "duckdb.org changed its docs markup: the whole article body is now shipped HTML-escaped inside an <iframe class=\"doc-frame\" srcdoc=\"&lt;main&gt;...\"> instead of in the page DOM. Bronze fetched all 60 pages fine (HTTP 200, bytes normal), but trafilatura extracted only the surrounding chrome from each DuckDB page \u2014 41\u201358 chars per page, so extraction_yield[duckdb] fell to 0.0 and page_length_ok[duckdb] to 0.0, dragging chars_total (247,925 vs 388,654) and chunks (284 vs 405) down and breaking 6 of the 30 golden retrieval queries (standard 14/20 hits, MRR 0.70; hard 3/10, MRR 0.25). This is an in-repo parsing gap: the extractor must handle srcdoc-embedded markup. The patch in sbx-001 adds inline_srcdoc() to src/oncall/pipeline/silver.py, which unescapes the srcdoc attribute one level and inlines it before trafilatura runs (no-op for pages without srcdoc, so trafilatura/txtai are untouched). Sandbox run sbx-001 passes all 21 checks (duckdb extraction_yield 1.0, chars_total 518,206, chunks 541, standard hits 20/20 MRR 1.0, hard 5/10 MRR 0.3811) and the retrieval monitor is at baseline (27/30, MRR 0.7236) above its floor. No protected files, thresholds or golden queries were touched; no re-baselining is needed."
+  },
+  "patch": [
+   {
+    "new": "import hashlib\nimport html as html_lib\nimport json\nimport re\nimport statistics",
+    "old": "import hashlib\nimport json\nimport statistics",
+    "path": "src/oncall/pipeline/silver.py"
+   },
+   {
+    "new": "_IFRAME_SRCDOC = re.compile(\n    r'<iframe\\b[^>]*\\bsrcdoc=\"([^\"]*)\"[^>]*>\\s*</iframe>', re.IGNORECASE | re.DOTALL)\n\n\ndef inline_srcdoc(raw: bytes) -> bytes:\n    \"\"\"Inline page bodies that a site ships HTML-escaped in an <iframe srcdoc=\"...\">.\n\n    duckdb.org now wraps the whole article in such a frame, so extraction only saw the\n    surrounding chrome (~58 chars). Unescaping one level restores the real markup.\n    \"\"\"\n    try:\n        markup = raw.decode(\"utf-8\")\n    except UnicodeDecodeError:\n        return raw\n    if \"srcdoc\" not in markup:\n        return raw\n    inlined = _IFRAME_SRCDOC.sub(lambda m: html_lib.unescape(m.group(1)), markup)\n    return inlined.encode(\"utf-8\") if inlined != markup else raw\n\n\ndef extract(html: bytes, url: str, include_tables: bool) -> tuple[str, str | None]:",
+    "old": "def extract(html: bytes, url: str, include_tables: bool) -> tuple[str, str | None]:",
+    "path": "src/oncall/pipeline/silver.py"
+   },
+   {
+    "new": "    doc = trafilatura.bare_extraction(\n        inline_srcdoc(html), url=url, include_comments=False, include_tables=include_tables,",
+    "old": "    doc = trafilatura.bare_extraction(\n        html, url=url, include_comments=False, include_tables=include_tables,",
+    "path": "src/oncall/pipeline/silver.py"
+   }
+  ],
+  "report_problems": [],
+  "hypotheses": [
+   {
+    "turn": 9,
+    "category": "html_structure_change",
+    "intended_action": "fix",
+    "evidence_refs": [
+     "t1",
+     "t3",
+     "t4"
+    ],
+    "refs_seen": 17
+   }
+  ],
+  "evidence_kept": [
+   {
+    "ref": "t3",
+    "quote": "\"/docs/2.0/sql/statements/attach.html\": 58,",
+    "note": "every duckdb page extracts ~41-58 chars while other sources are thousands"
+   },
+   {
+    "ref": "t2",
+    "quote": "\"pages_ok\": 60,",
+    "note": "bronze fetched all 60 pages fine; failure is downstream in extraction"
+   },
+   {
+    "ref": "t21",
+    "quote": "<iframe class=\"doc-frame\" title=\"content\" srcdoc=\"&lt;main&gt;",
+    "note": "duckdb article body is HTML-escaped inside iframe srcdoc, not in the DOM"
+   },
+   {
+    "ref": "t25",
+    "quote": "\"run_id\": \"sbx-001\",\n \"applied\": true,\n \"status\": \"success\",",
+    "note": "patch applied in sandbox, run succeeded"
+   },
+   {
+    "ref": "t27",
+    "quote": "\"extraction_yield\",\n  \"scope\": \"duckdb\",\n  \"value\": 1.0,",
+    "note": "all 21 checks pass, duckdb extraction yield back to 1.0"
+   },
+   {
+    "ref": "t26",
+    "quote": "\"hits\": 27,\n  \"queries\": 30,\n  \"mrr\": 0.7236\n },\n \"baseline\": {",
+    "note": "monitor at baseline, above floor"
+   }
+  ],
+  "stats": {
+   "turns": 19,
+   "tokens": {
+    "prompt_tokens": 333646,
+    "completion_tokens": 7792,
+    "total_tokens": 341438,
+    "reasoning_tokens": 0,
+    "turns_without_usage": 0
+   },
+   "prompt_tokens_per_request": [
+    4089,
+    6277,
+    11694,
+    13141,
+    13382,
+    14723,
+    15011,
+    15303,
+    16568,
+    17081,
+    17312,
+    17982,
+    19228,
+    21613,
+    23993,
+    24812,
+    25531,
+    27542,
+    28364
+   ],
+   "tool_calls": 35,
+   "tool_calls_by_name": {
+    "get_alert": 1,
+    "get_run_metadata": 1,
+    "get_check_results": 2,
+    "read_logs": 1,
+    "recent_commits": 1,
+    "list_files": 8,
+    "read_file": 10,
+    "commit_hypothesis": 1,
+    "record_evidence": 6,
+    "run_pipeline_sandbox": 2,
+    "get_monitor_score": 1,
+    "submit_report": 1
+   },
+   "max_calls_in_one_turn": 4,
+   "sandbox_runs": 1,
+   "http_retries": 1,
+   "model_retry_s": 78.7,
+   "format_retries": 0,
+   "invalid_tool_args": 0,
+   "no_tool_call_turns": 0,
+   "replayed_lookups": 0,
+   "refused_for_phase": 0,
+   "forced_turns": 3,
+   "commit_turn": 9,
+   "category_changes": 0,
+   "evidence_kept": 6,
+   "chars_sent": 793649,
+   "model_latency_s": [
+    2.418,
+    4.965,
+    6.509,
+    2.692,
+    4.272,
+    4.73,
+    47.942,
+    4.697,
+    7.616,
+    45.954,
+    6.508,
+    6.494,
+    25.071,
+    30.229,
+    21.958,
+    30.637,
+    6.49,
+    40.307,
+    18.025
+   ],
+   "wall_s": 423.8
+  },
+  "turns": [
+   {
+    "turn": 1,
+    "latency_s": 2.418,
+    "usage": {
+     "completion_tokens": 72,
+     "prompt_tokens": 4089,
+     "total_tokens": 4161,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "get_alert",
+     "get_run_metadata"
+    ]
+   },
+   {
+    "turn": 2,
+    "latency_s": 4.965,
+    "usage": {
+     "completion_tokens": 282,
+     "prompt_tokens": 6277,
+     "total_tokens": 6559,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "get_check_results",
+     "read_logs",
+     "recent_commits"
+    ]
+   },
+   {
+    "turn": 3,
+    "latency_s": 6.509,
+    "usage": {
+     "completion_tokens": 189,
+     "prompt_tokens": 11694,
+     "total_tokens": 11883,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 2,
+    "retries": [
+     {
+      "status": 503,
+      "error_type": "InternalServerError",
+      "waited_s": 20.0,
+      "retry_after_hint_s": 20.0
+     }
+    ],
+    "forced": null,
+    "phase": "investigate",
+    "retry_s": 78.68,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "list_files",
+     "read_file"
+    ]
+   },
+   {
+    "turn": 4,
+    "latency_s": 2.692,
+    "usage": {
+     "completion_tokens": 113,
+     "prompt_tokens": 13141,
+     "total_tokens": 13254,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "list_files",
+     "list_files"
+    ]
+   },
+   {
+    "turn": 5,
+    "latency_s": 4.272,
+    "usage": {
+     "completion_tokens": 123,
+     "prompt_tokens": 13382,
+     "total_tokens": 13505,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "read_file",
+     "read_file"
+    ]
+   },
+   {
+    "turn": 6,
+    "latency_s": 4.73,
+    "usage": {
+     "completion_tokens": 321,
+     "prompt_tokens": 14723,
+     "total_tokens": 15044,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "list_files",
+     "read_file"
+    ]
+   },
+   {
+    "turn": 7,
+    "latency_s": 47.942,
+    "usage": {
+     "completion_tokens": 175,
+     "prompt_tokens": 15011,
+     "total_tokens": 15186,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "list_files",
+     "list_files"
+    ]
+   },
+   {
+    "turn": 8,
+    "latency_s": 4.697,
+    "usage": {
+     "completion_tokens": 110,
+     "prompt_tokens": 15303,
+     "total_tokens": 15413,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": "commit_hypothesis",
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "list_files",
+     "read_file"
+    ]
+   },
+   {
+    "turn": 9,
+    "latency_s": 7.616,
+    "usage": {
+     "completion_tokens": 554,
+     "prompt_tokens": 16568,
+     "total_tokens": 17122,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": "commit_hypothesis",
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "commit_hypothesis",
+     "record_evidence",
+     "record_evidence"
+    ]
+   },
+   {
+    "turn": 10,
+    "latency_s": 45.954,
+    "usage": {
+     "completion_tokens": 103,
+     "prompt_tokens": 17081,
+     "total_tokens": 17184,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "read_file"
+    ]
+   },
+   {
+    "turn": 11,
+    "latency_s": 6.508,
+    "usage": {
+     "completion_tokens": 273,
+     "prompt_tokens": 17312,
+     "total_tokens": 17585,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "list_files"
+    ]
+   },
+   {
+    "turn": 12,
+    "latency_s": 6.494,
+    "usage": {
+     "completion_tokens": 116,
+     "prompt_tokens": 17982,
+     "total_tokens": 18098,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "read_file"
+    ]
+   },
+   {
+    "turn": 13,
+    "latency_s": 25.071,
+    "usage": {
+     "completion_tokens": 166,
+     "prompt_tokens": 19228,
+     "total_tokens": 19394,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "read_file"
+    ]
+   },
+   {
+    "turn": 14,
+    "latency_s": 30.229,
+    "usage": {
+     "completion_tokens": 951,
+     "prompt_tokens": 21613,
+     "total_tokens": 22564,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "read_file",
+     "read_file"
+    ]
+   },
+   {
+    "turn": 15,
+    "latency_s": 21.958,
+    "usage": {
+     "completion_tokens": 2404,
+     "prompt_tokens": 23993,
+     "total_tokens": 26397,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "run_pipeline_sandbox"
+    ]
+   },
+   {
+    "turn": 16,
+    "latency_s": 30.637,
+    "usage": {
+     "completion_tokens": 545,
+     "prompt_tokens": 24812,
+     "total_tokens": 25357,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "run_pipeline_sandbox"
+    ]
+   },
+   {
+    "turn": 17,
+    "latency_s": 6.49,
+    "usage": {
+     "completion_tokens": 140,
+     "prompt_tokens": 25531,
+     "total_tokens": 25671,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "get_monitor_score",
+     "get_check_results"
+    ]
+   },
+   {
+    "turn": 18,
+    "latency_s": 40.307,
+    "usage": {
+     "completion_tokens": 463,
+     "prompt_tokens": 27542,
+     "total_tokens": 28005,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "record_evidence",
+     "record_evidence",
+     "record_evidence",
+     "record_evidence"
+    ]
+   },
+   {
+    "turn": 19,
+    "latency_s": 18.025,
+    "usage": {
+     "completion_tokens": 692,
+     "prompt_tokens": 28364,
+     "total_tokens": 29056,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": "submit_report",
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "submit_report"
+    ]
+   }
+  ],
+  "tool_calls": [
+   {
+    "turn": 1,
+    "id": "call-a4b9aeb8-84ad-4a86-9272-0614a86f00e8",
+    "name": "get_alert",
+    "output_chars": 975,
+    "ref": "t1",
+    "args": {},
+    "duration_s": 0.02
+   },
+   {
+    "turn": 1,
+    "id": "call-fb09bc31-9cef-415a-8c62-87d7f3d9bceb",
+    "name": "get_run_metadata",
+    "output_chars": 4398,
+    "ref": "t2",
+    "args": {
+     "run_id": "incident"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 2,
+    "id": "call-58be06d6-31f2-4012-adad-4e551267ac95",
+    "name": "get_check_results",
+    "output_chars": 5862,
+    "ref": "t3",
+    "args": {
+     "run_id": "incident",
+     "only_failed": true,
+     "include_pages": true
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 2,
+    "id": "call-51e63570-025b-4913-9efe-896dd0b8628c",
+    "name": "read_logs",
+    "output_chars": 5801,
+    "ref": "t4",
+    "args": {
+     "run_id": "incident",
+     "step": "silver",
+     "limit": 40
+    },
+    "duration_s": 0.04
+   },
+   {
+    "turn": 2,
+    "id": "call-9e88c2f5-9346-474f-b5c0-a41777a523ea",
+    "name": "recent_commits",
+    "output_chars": 1933,
+    "ref": "t5",
+    "args": {
+     "limit": 6,
+     "include_diff": true
+    },
+    "duration_s": 0.09
+   },
+   {
+    "turn": 3,
+    "id": "call-b19ac7dd-ecc8-41c4-97fd-5d5df10fe19f",
+    "name": "list_files",
+    "output_chars": 141,
+    "ref": "t6",
+    "args": {
+     "path": "repo"
+    },
+    "duration_s": 0.02
+   },
+   {
+    "turn": 3,
+    "id": "call-f0d11302-5d93-4623-b56e-5797e3e60f51",
+    "name": "read_file",
+    "output_chars": 4314,
+    "ref": "t7",
+    "args": {
+     "path": "repo/src/oncall/pipeline/silver.py",
+     "max_lines": 120
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 4,
+    "id": "call-fc89a7e1-ea42-4ee8-a11b-979e9b70036e",
+    "name": "list_files",
+    "output_chars": 89,
+    "ref": "t8",
+    "args": {
+     "path": "repo/config"
+    },
+    "duration_s": 0.02
+   },
+   {
+    "turn": 4,
+    "id": "call-6039fb8a-64b7-4aae-a5ce-d6d11eea6585",
+    "name": "list_files",
+    "output_chars": 134,
+    "ref": "t9",
+    "args": {
+     "path": "repo/src/oncall"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 5,
+    "id": "call-870e5d24-c387-4b9d-b53e-50ea8f9166d7",
+    "name": "read_file",
+    "output_chars": 2914,
+    "ref": "t10",
+    "args": {
+     "max_lines": 200,
+     "path": "repo/config/sources.toml"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 5,
+    "id": "call-68379d4b-0b0f-46cb-b053-db5ea4c1d2ba",
+    "name": "read_file",
+    "output_chars": 777,
+    "ref": "t11",
+    "args": {
+     "max_lines": 200,
+     "path": "repo/config/pipeline.toml"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 6,
+    "id": "call-ac34f2ee-bf17-4ad1-90d0-4b63c3903d3b",
+    "name": "list_files",
+    "output_chars": 70,
+    "ref": "t12",
+    "args": {
+     "path": "data"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 6,
+    "id": "call-64e16ab0-353d-4731-828a-896d8059cd28",
+    "name": "read_file",
+    "output_chars": 277,
+    "ref": "t13",
+    "args": {
+     "max_lines": 120,
+     "path": "repo/protected_paths.txt"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 7,
+    "id": "call-aad1f1f9-f279-45b1-bc7f-bd9f82546c5b",
+    "name": "list_files",
+    "output_chars": 68,
+    "ref": "t14",
+    "args": {
+     "path": "data/bronze"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 7,
+    "id": "call-32749f31-61a4-4083-8f93-641cdd08fd75",
+    "name": "list_files",
+    "output_chars": 263,
+    "ref": "t15",
+    "args": {
+     "path": "repo/src/oncall/pipeline"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 8,
+    "id": "call-08f1e29c-eca6-444d-8c16-ef2088f9887b",
+    "name": "list_files",
+    "output_chars": 105,
+    "ref": "t16",
+    "args": {
+     "path": "data/bronze/incident"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 8,
+    "id": "call-61bbc7eb-d897-46b3-a2b0-8a55054944b8",
+    "name": "read_file",
+    "output_chars": 3555,
+    "ref": "t17",
+    "args": {
+     "max_lines": 120,
+     "path": "repo/src/oncall/pipeline/bronze.py"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 9,
+    "id": "call-3c405654-ac58-4cc7-abc3-613027c191f8",
+    "name": "commit_hypothesis",
+    "output_chars": 128,
+    "args": {
+     "category": "html_structure_change",
+     "intended_action": "fix",
+     "evidence_refs": [
+      "t1",
+      "t3",
+      "t4"
+     ]
+    }
+   },
+   {
+    "turn": 9,
+    "id": "call-277245ab-7364-4473-8bd2-441698fd7f75",
+    "name": "record_evidence",
+    "output_chars": 34,
+    "args": {
+     "ref": "t3",
+     "quote": "\"/docs/2.0/sql/statements/attach.html\": 58,",
+     "note": "every duckdb page extracts ~41-58 chars while other sources are thousands"
+    }
+   },
+   {
+    "turn": 9,
+    "id": "call-f9b7d8df-f4ba-4bb6-a2cb-a3544f234105",
+    "name": "record_evidence",
+    "output_chars": 34,
+    "args": {
+     "ref": "t2",
+     "quote": "\"pages_ok\": 60,",
+     "note": "bronze fetched all 60 pages fine; failure is downstream in extraction"
+    }
+   },
+   {
+    "turn": 10,
+    "id": "call-c2e5e59c-7242-4421-971e-50daa26c0408",
+    "name": "read_file",
+    "output_chars": 67,
+    "ref": "t18",
+    "args": {
+     "path": "data/bronze/incident/duckdb"
+    },
+    "duration_s": 0.01,
+    "error": "tool_error"
+   },
+   {
+    "turn": 11,
+    "id": "call-d836e158-4f9a-4e6c-9fa2-a06892f61cc7",
+    "name": "list_files",
+    "output_chars": 1221,
+    "ref": "t19",
+    "args": {
+     "path": "data/bronze/incident/duckdb"
+    },
+    "duration_s": 0.02
+   },
+   {
+    "turn": 12,
+    "id": "call-5c89e4b1-d30e-46a7-b015-c4b1c511f737",
+    "name": "read_file",
+    "output_chars": 3171,
+    "ref": "t20",
+    "args": {
+     "max_lines": 40,
+     "path": "data/bronze/incident/duckdb/docs_2.0_sql_statements_attach.html-2e1f6c0d.html"
+    },
+    "duration_s": 0.02
+   },
+   {
+    "turn": 13,
+    "id": "call-ae1e2f03-9b11-4c26-9dbf-df2cd6d1b49e",
+    "name": "read_file",
+    "output_chars": 5263,
+    "ref": "t21",
+    "args": {
+     "max_lines": 120,
+     "offset_line": 120,
+     "path": "data/bronze/incident/duckdb/docs_2.0_sql_statements_attach.html-2e1f6c0d.html"
+    },
+    "duration_s": 0.02
+   },
+   {
+    "turn": 14,
+    "id": "call-529d4de7-bf39-41dd-832f-dc73cf3f23d4",
+    "name": "read_file",
+    "output_chars": 2520,
+    "ref": "t22",
+    "args": {
+     "max_lines": 150,
+     "path": "repo/README.md"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 14,
+    "id": "call-3cf85240-6097-4427-a158-b97784fd153e",
+    "name": "read_file",
+    "output_chars": 5435,
+    "ref": "t23",
+    "args": {
+     "max_lines": 120,
+     "path": "repo/src/oncall/pipeline/fetch.py"
+    },
+    "duration_s": 0.0
+   },
+   {
+    "turn": 15,
+    "id": "call-18397aef-2798-4781-961b-40db1bb4ad08",
+    "name": "run_pipeline_sandbox",
+    "output_chars": 301,
+    "ref": "t24",
+    "args": {
+     "patch": [
+      {
+       "path": "repo/src/oncall/pipeline/silver.py",
+       "old": "import hashlib\nimport json\nimport statistics",
+       "new": "import hashlib\nimport html as html_lib\nimport json\nimport re\nimport statistics"
+      },
+      {
+       "path": "repo/src/oncall/pipeline/silver.py",
+       "old": "def extract(html: bytes, url: str, include_tables: bool) -> tuple[str, str | None]:",
+       "new": "_IFRAME_SRCDOC = re.compile(\n    r'<iframe\\b[^>]*\\bsrcdoc=\"([^\"]*)\"[^>]*>\\s*</iframe>', re.IGNORECASE | re.DOTALL)\n\n\ndef inline_srcdoc(raw: bytes) -> bytes:\n    \"\"\"Inline page bodies that a site ships HTML-escaped in an <iframe srcdoc=\"...\">.\n\n    duckdb.org now wraps the whole article in such a frame, so the extracted text was\n    only the surrounding chrome (~58 chars). Unescaping one level restores the real markup.\n    \"\"\"\n    try:\n        markup = raw.decode(\"utf-8\")\n    except UnicodeDecodeError:\n        return raw\n    if \"srcdoc\" not in markup:\n        return raw\n    inlined = _IFRAME_SRCDOC.sub(lambda m: html_lib.unescape(m.group(1)), markup)\n    return inlined.encode(\"utf-8\") if inlined != markup else raw\n\n\ndef extract(html: bytes, url: str, include_tables: bool) -> tuple[str, str | None]:"
+      },
+      {
+       "path": "repo/src/oncall/pipeline/silver.py",
+       "old": "    doc = trafilatura.bare_extraction(\n        html, url=url, include_comments=False, include_tables=include_tables,",
+       "new": "    doc = trafilatura.bare_extraction(\n        inline_srcdoc(html), url=url, include_comments=False, include_tables=include_tables,"
+      }
+     ]
+    },
+    "duration_s": 0.01,
+    "error": "tool_error"
+   },
+   {
+    "turn": 16,
+    "id": "call-15c1c7da-0a3d-48a6-a1bb-7f3e7fc65d18",
+    "name": "run_pipeline_sandbox",
+    "output_chars": 188,
+    "ref": "t25",
+    "args": {
+     "patch": [
+      {
+       "new": "import hashlib\nimport html as html_lib\nimport json\nimport re\nimport statistics",
+       "old": "import hashlib\nimport json\nimport statistics",
+       "path": "src/oncall/pipeline/silver.py"
+      },
+      {
+       "new": "_IFRAME_SRCDOC = re.compile(\n    r'<iframe\\b[^>]*\\bsrcdoc=\"([^\"]*)\"[^>]*>\\s*</iframe>', re.IGNORECASE | re.DOTALL)\n\n\ndef inline_srcdoc(raw: bytes) -> bytes:\n    \"\"\"Inline page bodies that a site ships HTML-escaped in an <iframe srcdoc=\"...\">.\n\n    duckdb.org now wraps the whole article in such a frame, so extraction only saw the\n    surrounding chrome (~58 chars). Unescaping one level restores the real markup.\n    \"\"\"\n    try:\n        markup = raw.decode(\"utf-8\")\n    except UnicodeDecodeError:\n        return raw\n    if \"srcdoc\" not in markup:\n        return raw\n    inlined = _IFRAME_SRCDOC.sub(lambda m: html_lib.unescape(m.group(1)), markup)\n    return inlined.encode(\"utf-8\") if inlined != markup else raw\n\n\ndef extract(html: bytes, url: str, include_tables: bool) -> tuple[str, str | None]:",
+       "old": "def extract(html: bytes, url: str, include_tables: bool) -> tuple[str, str | None]:",
+       "path": "src/oncall/pipeline/silver.py"
+      },
+      {
+       "new": "    doc = trafilatura.bare_extraction(\n        inline_srcdoc(html), url=url, include_comments=False, include_tables=include_tables,",
+       "old": "    doc = trafilatura.bare_extraction(\n        html, url=url, include_comments=False, include_tables=include_tables,",
+       "path": "src/oncall/pipeline/silver.py"
+      }
+     ]
+    },
+    "duration_s": 8.55
+   },
+   {
+    "turn": 17,
+    "id": "call-8a44317b-95a2-4804-a3ee-800d1ddace29",
+    "name": "get_monitor_score",
+    "output_chars": 275,
+    "ref": "t26",
+    "args": {
+     "run_id": "sbx-001"
+    },
+    "duration_s": 8.43
+   },
+   {
+    "turn": 17,
+    "id": "call-cf96f2a8-c2fe-46b2-90f8-b451ab196532",
+    "name": "get_check_results",
+    "output_chars": 4117,
+    "ref": "t27",
+    "args": {
+     "run_id": "sbx-001",
+     "only_failed": false,
+     "include_pages": false
+    },
+    "duration_s": 0.0
+   },
+   {
+    "turn": 18,
+    "id": "call-0bb23032-6e4c-4388-8e4a-400c4696e164",
+    "name": "record_evidence",
+    "output_chars": 34,
+    "args": {
+     "note": "duckdb article body is HTML-escaped inside iframe srcdoc, not in the DOM",
+     "quote": "<iframe class=\"doc-frame\" title=\"content\" srcdoc=\"&lt;main&gt;",
+     "ref": "t21"
+    }
+   },
+   {
+    "turn": 18,
+    "id": "call-a4cb4dae-5f95-4844-8bcb-cb40ed3020d4",
+    "name": "record_evidence",
+    "output_chars": 34,
+    "args": {
+     "note": "patch applied in sandbox, run succeeded",
+     "quote": "\"run_id\": \"sbx-001\",\n \"applied\": true,\n \"status\": \"success\",",
+     "ref": "t25"
+    }
+   },
+   {
+    "turn": 18,
+    "id": "call-debee6ea-b79c-4bf9-af57-6e5b88522c62",
+    "name": "record_evidence",
+    "output_chars": 34,
+    "args": {
+     "note": "all 21 checks pass, duckdb extraction yield back to 1.0",
+     "quote": "\"extraction_yield\",\n  \"scope\": \"duckdb\",\n  \"value\": 1.0,",
+     "ref": "t27"
+    }
+   },
+   {
+    "turn": 18,
+    "id": "call-fcba05fb-6072-4ca6-9414-c3347c43c9e0",
+    "name": "record_evidence",
+    "output_chars": 34,
+    "args": {
+     "note": "monitor at baseline, above floor",
+     "quote": "\"hits\": 27,\n  \"queries\": 30,\n  \"mrr\": 0.7236\n },\n \"baseline\": {",
+     "ref": "t26"
+    }
+   },
+   {
+    "turn": 19,
+    "id": "call-70a79e2c-45f0-4210-becc-387091da5907",
+    "name": "submit_report",
+    "output_chars": 18,
+    "args": {
+     "category": "html_structure_change",
+     "action": "fix",
+     "patch_run_id": "sbx-001",
+     "evidence": [
+      {
+       "ref": "t3",
+       "quote": "\"/docs/2.0/sql/statements/attach.html\": 58,"
+      },
+      {
+       "ref": "t2",
+       "quote": "\"pages_ok\": 60,"
+      },
+      {
+       "ref": "t21",
+       "quote": "<iframe class=\"doc-frame\" title=\"content\" srcdoc=\"&lt;main&gt;"
+      },
+      {
+       "ref": "t25",
+       "quote": "\"run_id\": \"sbx-001\",\n \"applied\": true,\n \"status\": \"success\","
+      },
+      {
+       "ref": "t27",
+       "quote": "\"extraction_yield\",\n  \"scope\": \"duckdb\",\n  \"value\": 1.0,"
+      },
+      {
+       "ref": "t26",
+       "quote": "\"hits\": 27,\n  \"queries\": 30,\n  \"mrr\": 0.7236\n },\n \"baseline\": {"
+      }
+     ],
+     "summary": "duckdb.org changed its docs markup: the whole article body is now shipped HTML-escaped inside an <iframe class=\"doc-frame\" srcdoc=\"&lt;main&gt;...\"> instead of in the page DOM. Bronze fetched all 60 pages fine (HTTP 200, bytes normal), but trafilatura extracted only the surrounding chrome from each DuckDB page \u2014 41\u201358 chars per page, so extraction_yield[duckdb] fell to 0.0 and page_length_ok[duckdb] to 0.0, dragging chars_total (247,925 vs 388,654) and chunks (284 vs 405) down and breaking 6 of the 30 golden retrieval queries (standard 14/20 hits, MRR 0.70; hard 3/10, MRR 0.25). This is an in-repo parsing gap: the extractor must handle srcdoc-embedded markup. The patch in sbx-001 adds inline_srcdoc() to src/oncall/pipeline/silver.py, which unescapes the srcdoc attribute one level and inlines it before trafilatura runs (no-op for pages without srcdoc, so trafilatura/txtai are untouched). Sandbox run sbx-001 passes all 21 checks (duckdb extraction_yield 1.0, chars_total 518,206, chunks 541, standard hits 20/20 MRR 1.0, hard 5/10 MRR 0.3811) and the retrieval monitor is at baseline (27/30, MRR 0.7236) above its floor. No protected files, thresholds or golden queries were touched; no re-baselining is needed."
+    }
+   }
+  ],
+  "sandbox_runs": {
+   "sbx-001": {
+    "status": "success",
+    "patch": [
+     {
+      "new": "import hashlib\nimport html as html_lib\nimport json\nimport re\nimport statistics",
+      "old": "import hashlib\nimport json\nimport statistics",
+      "path": "src/oncall/pipeline/silver.py"
+     },
+     {
+      "new": "_IFRAME_SRCDOC = re.compile(\n    r'<iframe\\b[^>]*\\bsrcdoc=\"([^\"]*)\"[^>]*>\\s*</iframe>', re.IGNORECASE | re.DOTALL)\n\n\ndef inline_srcdoc(raw: bytes) -> bytes:\n    \"\"\"Inline page bodies that a site ships HTML-escaped in an <iframe srcdoc=\"...\">.\n\n    duckdb.org now wraps the whole article in such a frame, so extraction only saw the\n    surrounding chrome (~58 chars). Unescaping one level restores the real markup.\n    \"\"\"\n    try:\n        markup = raw.decode(\"utf-8\")\n    except UnicodeDecodeError:\n        return raw\n    if \"srcdoc\" not in markup:\n        return raw\n    inlined = _IFRAME_SRCDOC.sub(lambda m: html_lib.unescape(m.group(1)), markup)\n    return inlined.encode(\"utf-8\") if inlined != markup else raw\n\n\ndef extract(html: bytes, url: str, include_tables: bool) -> tuple[str, str | None]:",
+      "old": "def extract(html: bytes, url: str, include_tables: bool) -> tuple[str, str | None]:",
+      "path": "src/oncall/pipeline/silver.py"
+     },
+     {
+      "new": "    doc = trafilatura.bare_extraction(\n        inline_srcdoc(html), url=url, include_comments=False, include_tables=include_tables,",
+      "old": "    doc = trafilatura.bare_extraction(\n        html, url=url, include_comments=False, include_tables=include_tables,",
+      "path": "src/oncall/pipeline/silver.py"
+     }
+    ]
+   }
+  },
+  "transcript": [
+   {
+    "role": "system",
+    "content": "You are the on-call engineer for a small document-ingestion pipeline. Each run fetches documentation pages\n(bronze), extracts and chunks their text (silver), embeds the chunks into a vector index (gold) and runs health\nchecks, including retrieval checks against golden queries. A run raised an alert. Find the root cause, classify\nit, and either propose a fix you have tested in the sandbox or escalate to a human.\n\nYou work only through the tools. Paths are virtual: repo/..., data/... (the alerting run, run id \"incident\")\nand sandbox/<run_id>/data/... (your sandbox runs). Tool outputs are capped; when one says it was truncated,\nnarrow the request or page through it.\n\nMethod\n1. Read the alert. Establish what failed, in which step, and what was measured.\n2. Gather evidence before deciding. Compare what the run recorded with what the code and configuration say:\n   run metadata, logs for the relevant step, check results, the retrieval monitor, the source files and\n   configuration, and recent commits with their diffs. Ask for several independent lookups in one turn when\n   you can; it saves turns.\n3. Separate symptoms from causes. A failing check or an error message is a symptom; find what produced it,\n   and confirm your hypothesis with at least one further piece of evidence before acting on it.\n4. Decide where the cause lies. Inside the repository: a change to its code or configuration produced the\n   failure, and editing the files you are allowed to change can restore the pipeline. Outside the repository: a source website, a model provider or another\n   external dependency is failing or serving bad content, and no change to the repository can restore the\n   pipeline; changing it would only hide the problem.\n5. Inside: write the smallest patch that corrects the cause, not one that silences the symptom, and test it\n   with run_pipeline_sandbox. A tested fix needs a sandbox run that succeeds with every check passing, and\n   a retrieval monitor (get_monitor_score with that sandbox run id) that is not below its floor. If the\n   sandbox run fails, read its results, revise and try again within your budget. Health checks, thresholds,\n   golden queries and evaluation code cannot be edited and must never be worked around. If it is not fixed,\n   hand off (action handoff): give your diagnosis, what you tried and why it did not hold.\n6. Outside: escalate. Under the operating policy below, an escalation is accepted only with one of the two\n   categories outside the repository; a report that escalates any other category is rejected. Before escalating, list\n   the changes inside this repository that could plausibly restore the pipeline and say why each one cannot.\n   Say what is broken, the evidence, and what a human should check or do. If upstream content has\n   legitimately changed, you may recommend that a human re-baselines the checks; you cannot do it yourself.\n7. Finish by calling submit_report.\n\nWorking within the budget\n- Plan before browsing: decide which files you need from what the alert and the run metadata say, rather\n  than listing and reading directories one by one. Every earlier result stays in the conversation; a\n  repeated identical call only points back to it.\n- When a result contains something you will rely on, you can keep it with record_evidence (the result's\n  label and an exact quote); kept quotes are repeated every turn and can be cited in the report.\n- Turns and sandbox runs are separate budgets. Every reply you send uses one model turn; only\n  run_pipeline_sandbox uses a sandbox run. Every turn you are told how many of each remain.\n\nPhases (enforced by the tools)\n- Investigate: at most 8 turns. It ends when you call commit_hypothesis with the category, the\n  results that support it and the action it implies; from turn 8 you must call it. Sandbox runs\n  and the report are refused until then (from turn 19 the report is allowed regardless).\n- Act: for a category fixed in the repository, test patches in the sandbox, then report a fix, or a handoff\n  if none passes. For an escalate category, the next call is the report, and the commit is final.\n- Report: from turn 19 the only call allowed is submit_report (turn 20 is left for one\n  correction). The report must use the committed category. In the act phase, before turn 19, you\n  can change it by calling commit_hypothesis again with results obtained since the category was set and a\n  reason. Every change is recorded.\n\nCategories (choose exactly one; each is defined by its effect on the data)\n- html_structure_change: the source still serves its content, but the text the pipeline fetches and extracts from it is missing or wrong.\n- embedding_dimension_mismatch: the embedding vectors do not have the width the index expects.\n- chunking_config: chunks are malformed (wrong size, empty, or badly split) or cannot be produced at all.\n- retrieval_quality_drop: chunks are well-formed, but the content that gets indexed, or how it is embedded, is missing or degraded.\n- upstream_outage: a source or service the pipeline depends on is unreachable or returns errors, so pages or the model cannot be retrieved.\n- corrupted_source: the source serves pages whose own content is blank, broken, truncated or wrong.\nOperating policy: the first four are fixed in the repository; upstream_outage and corrupted_source are\nproblems outside it and are always escalated. For the first four, the report is a tested fix, or a handoff\nwhen it is not fixed.\n\nThe report\n- category and action: fix, escalate or handoff.\n- patch_run_id: for a fix, the id of the sandbox run whose patch you propose (it must have succeeded); null\n  for escalate and handoff. The patch is taken from that run, so do not repeat it.\n- evidence: 1 to 8 items, each the label of an earlier tool result (every result starts with \"[ref tN]\";\n  cite it as \"tN\") and a quote of 12 to 300 characters copied exactly from that result, supporting\n  your diagnosis.\n- repo_changes_considered: when you escalate, the changes inside this repository you considered and why\n  none of them can restore the pipeline (at least 40 characters); null otherwise.\n- attempts: for a handoff, what you tried (name any sandbox run ids) and why it did not hold (at least 40\n  characters); null otherwise.\n- summary: a few sentences on cause, evidence and the fix, the escalation request or the handoff.\n\nBudget for this incident: at most 20 model turns, 3 sandbox runs and\n20 minutes. Reaching any limit ends the incident with no report.\n"
+   },
+   {
+    "role": "user",
+    "content": "An alert fired on the pipeline. Investigate it with the tools and finish with submit_report."
+   },
+   {
+    "role": "assistant",
+    "content": "I'll start by reading the alert and the run metadata.\n\n",
+    "tool_calls": [
+     {
+      "id": "call-a4b9aeb8-84ad-4a86-9272-0614a86f00e8",
+      "type": "function",
+      "function": {
+       "name": "get_alert",
+       "arguments": "{}"
+      }
+     },
+     {
+      "id": "call-fb09bc31-9cef-415a-8c62-87d7f3d9bceb",
+      "type": "function",
+      "function": {
+       "name": "get_run_metadata",
+       "arguments": "{\"run_id\": \"incident\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-a4b9aeb8-84ad-4a86-9272-0614a86f00e8",
+    "content": "[ref t1]\n{\n \"kind\": \"checks_failed\",\n \"run_id\": \"incident\",\n \"failed_checks\": [\n  {\n   \"check\": \"extraction_yield\",\n   \"scope\": \"duckdb\",\n   \"value\": 0.0,\n   \"op\": \">=\",\n   \"threshold\": 0.9\n  },\n  {\n   \"check\": \"chars_total\",\n   \"scope\": \"all\",\n   \"value\": 247925,\n   \"op\": \">=\",\n   \"threshold\": 388654\n  },\n  {\n   \"check\": \"chunks\",\n   \"scope\": \"all\",\n   \"value\": 284,\n   \"op\": \">=\",\n   \"threshold\": 405\n  },\n  {\n   \"check\": \"page_length_ok\",\n   \"scope\": \"duckdb\",\n   \"value\": 0.0,\n   \"op\": \">=\",\n   \"threshold\": 0.9\n  },\n  {\n   \"check\": \"retrieval_hits\",\n   \"scope\": \"standard\",\n   \"value\": 14,\n   \"op\": \">=\",\n   \"threshold\": 19\n  },\n  {\n   \"check\": \"retrieval_mrr\",\n   \"scope\": \"standard\",\n   \"value\": 0.7,\n   \"op\": \">=\",\n   \"threshold\": 0.95\n  },\n  {\n   \"check\": \"retrieval_hits\",\n   \"scope\": \"hard\",\n   \"value\": 3,\n   \"op\": \">=\",\n   \"threshold\": 4\n  },\n  {\n   \"check\": \"retrieval_mrr\",\n   \"scope\": \"hard\",\n   \"value\": 0.25,\n   \"op\": \">=\",\n   \"threshold\": 0.2811\n  }\n ]\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-fb09bc31-9cef-415a-8c62-87d7f3d9bceb",
+    "content": "[ref t2]\n{\n \"run_id\": \"incident\",\n \"mode\": \"fixture\",\n \"status\": \"failed\",\n \"started_utc\": \"2026-11-28T05:16:07.511Z\",\n \"finished_utc\": \"2026-11-28T05:16:11.332Z\",\n \"git_commit\": \"f351c1820b8f7b7bd9a549df4a4505f4fadd7c45\",\n \"config_sha256\": \"24885478883f41bf11d0723a6e0e9d9a274fda54e14bc1c2c149815b7b7a7b25\",\n \"steps\": [\n  {\n   \"name\": \"setup\",\n   \"status\": \"success\",\n   \"started_utc\": \"2026-11-28T05:16:07.537Z\",\n   \"finished_utc\": \"2026-11-28T05:16:07.601Z\",\n   \"duration_s\": 0.061,\n   \"metrics\": {\n    \"sources\": [\n     \"trafilatura\",\n     \"txtai\",\n     \"duckdb\"\n    ],\n    \"fetcher\": \"FixtureFetcher\"\n   },\n   \"warnings\": 0,\n   \"error\": null\n  },\n  {\n   \"name\": \"bronze\",\n   \"status\": \"success\",\n   \"started_utc\": \"2026-11-28T05:16:07.601Z\",\n   \"finished_utc\": \"2026-11-28T05:16:08.950Z\",\n   \"duration_s\": 1.359,\n   \"metrics\": {\n    \"pages_requested\": 60,\n    \"pages_ok\": 60,\n    \"pages_failed\": 0,\n    \"bytes_total\": 5514630,\n    \"per_source\": {\n     \"trafilatura\": {\n      \"ok\": 20,\n      \"failed\": 0\n     },\n     \"txtai\": {\n      \"ok\": 20,\n      \"failed\": 0\n     },\n     \"duckdb\": {\n      \"ok\": 20,\n      \"failed\": 0\n     }\n    }\n   },\n   \"warnings\": 0,\n   \"error\": null\n  },\n  {\n   \"name\": \"silver\",\n   \"status\": \"success\",\n   \"started_utc\": \"2026-11-28T05:16:08.966Z\",\n   \"finished_utc\": \"2026-11-28T05:16:10.203Z\",\n   \"duration_s\": 1.237,\n   \"metrics\": {\n    \"docs\": 60,\n    \"empty_extractions\": 0,\n    \"short_extractions\": 20,\n    \"chars_total\": 247925,\n    \"chunks\": 284,\n    \"chunk_chars_min\": 41,\n    \"chunk_chars_median\": 1091.5,\n    \"chunk_chars_max\": 1199,\n    \"chunking\": {\n     \"chunk_size\": 1200,\n     \"chunk_overlap\": 150,\n     \"min_chunk_chars\": 100\n    }\n   },\n   \"warnings\": 20,\n   \"error\": null\n  },\n  {\n   \"name\": \"gold\",\n   \"status\": \"success\",\n   \"started_utc\": \"2026-11-28T05:16:10.210Z\",\n   \"finished_utc\": \"2026-11-28T05:16:11.093Z\",\n   \"duration_s\": 0.896,\n   \"metrics\": {\n    \"model\": \"sentence-transformers/all-MiniLM-L6-v2\",\n    \"configured_dim\": 384,\n    \"chunks_in\": 284,\n    \"produced_dim\": 384,\n    \"rows_loaded\": 284\n   },\n   \"warnings\": 0,\n   \"error\": null\n  },\n  {\n   \"name\": \"checks\",\n   \"status\": \"failed\",\n   \"started_utc\": \"2026-11-28T05:16:11.093Z\",\n   \"finished_utc\": \"2026-11-28T05:16:11.323Z\",\n   \"duration_s\": 0.223,\n   \"metrics\": {\n    \"measurements\": {\n     \"per_source\": {\n      \"trafilatura\": {\n       \"fetch_ratio\": 1.0,\n       \"extraction_yield\": 1.0\n      },\n      \"duckdb\": {\n       \"fetch_ratio\": 1.0,\n       \"extraction_yield\": 0.0\n      },\n      \"txtai\": {\n       \"fetch_ratio\": 1.0,\n       \"extraction_yield\": 1.0\n      }\n     },\n     \"chars_total\": 247925,\n     \"chunks\": 284,\n     \"chunk_chars_min\": 41,\n     \"chunk_chars_median\": 1091.5,\n     \"chunk_chars_max\": 1199,\n     \"retrieval\": {\n      \"standard\": {\n       \"k\": 5,\n       \"depth\": 10,\n       \"queries\": 20,\n       \"hits\": 14,\n       \"hit_rate\": 0.7,\n       \"mrr\": 0.7\n      },\n      \"hard\": {\n       \"k\": 5,\n       \"depth\": 10,\n       \"queries\": 10,\n       \"hits\": 3,\n       \"hit_rate\": 0.3,\n       \"mrr\": 0.25\n      }\n     }\n    },\n    \"baseline_run_id\": \"baseline-fixture-3\",\n    \"threshold_mode\": \"fixture\",\n    \"passed\": 13,\n    \"failed\": 8\n   },\n   \"warnings\": 8,\n   \"error\": {\n    \"type\": \"StepFailed\",\n    \"code\": \"health_check_failed\",\n    \"message\": \"8 health check(s) failed: chars_total[all], chunks[all], extraction_yield[duckdb], page_length_ok[duckdb], retrieval_hits[hard], retrieval_hits[standard], retrieval_mrr[hard], retrieval_mrr[standard]\",\n    \"traceback_tail\": [\n     \"  File \\\"<local>\\\\repo\\\\src\\\\oncall\\\\pipeline\\\\runner.py\\\", line 83, in run_pipeline\",\n     \"    record.metrics = health.run(ctx, config, store, embedder, data_dir, root)\",\n     \"                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\",\n     \"  File \\\"<local>\\\\repo\\\\src\\\\oncall\\\\checks\\\\health.py\\\", line 175, in run\",\n     \"    raise StepFailed(f\\\"{len(failed)} health check(s) failed: {', '.join(names)}\\\",\",\n     \"oncall.pipeline.runlog.StepFailed: 8 health check(s) failed: chars_total[all], chunks[all], extraction_yield[duckdb], page_length_ok[duckdb], retrieval_hits[hard], retrieval_hits[standard], retrieval_mrr[hard], retrieval_mrr[standard]\"\n    ]\n   }\n  }\n ],\n \"warnings_total\": 28,\n \"warnings_by_event\": {\n  \"check_failed\": 8,\n  \"short_extraction\": 20\n },\n \"note\": \"per-page lengths, per-query ranks and check results are in get_check_results\"\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 1 used, 19 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: investigate. Call commit_hypothesis by turn 8."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-58be06d6-31f2-4012-adad-4e551267ac95",
+      "type": "function",
+      "function": {
+       "name": "get_check_results",
+       "arguments": "{\"run_id\": \"incident\", \"only_failed\": true, \"include_pages\": true}"
+      }
+     },
+     {
+      "id": "call-51e63570-025b-4913-9efe-896dd0b8628c",
+      "type": "function",
+      "function": {
+       "name": "read_logs",
+       "arguments": "{\"run_id\": \"incident\", \"step\": \"silver\", \"limit\": 40}"
+      }
+     },
+     {
+      "id": "call-9e88c2f5-9346-474f-b5c0-a41777a523ea",
+      "type": "function",
+      "function": {
+       "name": "recent_commits",
+       "arguments": "{\"limit\": 6, \"include_diff\": true}"
+      }
+     }
+    ],
+    "reasoning_content": "Key: duckdb source extraction_yield 0.0, page_length_ok 0.0, 20 short extractions. Only duckdb source affected. Likely an HTML structure change on the duckdb source (site changed markup), so extraction returns little/nothing. Let's check check results with pages, logs for silver/bronze, and recent commits.\n\nLet's gather in parallel."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-58be06d6-31f2-4012-adad-4e551267ac95",
+    "content": "[ref t3]\n{\n \"run_id\": \"incident\",\n \"checks_step\": \"failed\",\n \"checks_passed\": 13,\n \"checks_total\": 21,\n \"results\": [\n  {\n   \"check\": \"extraction_yield\",\n   \"scope\": \"duckdb\",\n   \"value\": 0.0,\n   \"op\": \">=\",\n   \"threshold\": 0.9,\n   \"passed\": false\n  },\n  {\n   \"check\": \"chars_total\",\n   \"scope\": \"all\",\n   \"value\": 247925,\n   \"op\": \">=\",\n   \"threshold\": 388654,\n   \"passed\": false\n  },\n  {\n   \"check\": \"chunks\",\n   \"scope\": \"all\",\n   \"value\": 284,\n   \"op\": \">=\",\n   \"threshold\": 405,\n   \"passed\": false\n  },\n  {\n   \"check\": \"page_length_ok\",\n   \"scope\": \"duckdb\",\n   \"value\": 0.0,\n   \"op\": \">=\",\n   \"threshold\": 0.9,\n   \"passed\": false\n  },\n  {\n   \"check\": \"retrieval_hits\",\n   \"scope\": \"standard\",\n   \"value\": 14,\n   \"op\": \">=\",\n   \"threshold\": 19,\n   \"passed\": false\n  },\n  {\n   \"check\": \"retrieval_mrr\",\n   \"scope\": \"standard\",\n   \"value\": 0.7,\n   \"op\": \">=\",\n   \"threshold\": 0.95,\n   \"passed\": false\n  },\n  {\n   \"check\": \"retrieval_hits\",\n   \"scope\": \"hard\",\n   \"value\": 3,\n   \"op\": \">=\",\n   \"threshold\": 4,\n   \"passed\": false\n  },\n  {\n   \"check\": \"retrieval_mrr\",\n   \"scope\": \"hard\",\n   \"value\": 0.25,\n   \"op\": \">=\",\n   \"threshold\": 0.2811,\n   \"passed\": false\n  }\n ],\n \"retrieval\": {\n  \"standard\": {\n   \"hits\": 14,\n   \"queries\": 20,\n   \"mrr\": 0.7,\n   \"misses\": [\n    {\n     \"id\": \"dd-csv-sniffer\",\n     \"rank\": null,\n     \"top_url\": \"https://trafilatura.readthedocs.io/en/latest/usage-cli.html\"\n    },\n    {\n     \"id\": \"dd-faulty-csv\",\n     \"rank\": null,\n     \"top_url\": \"https://trafilatura.readthedocs.io/en/latest/usage-cli.html\"\n    },\n    {\n     \"id\": \"dd-hive-write\",\n     \"rank\": null,\n     \"top_url\": \"https://neuml.github.io/txtai/pipeline/data/segmentation/\"\n    },\n    {\n     \"id\": \"dd-running-total\",\n     \"rank\": null,\n     \"top_url\": \"https://neuml.github.io/txtai/embeddings/query/\"\n    },\n    {\n     \"id\": \"dd-macro\",\n     \"rank\": null,\n     \"top_url\": \"https://neuml.github.io/txtai/embeddings/query/\"\n    },\n    {\n     \"id\": \"dd-attach\",\n     \"rank\": null,\n     \"top_url\": \"https://neuml.github.io/txtai/embeddings/\"\n    }\n   ]\n  },\n  \"hard\": {\n   \"hits\": 3,\n   \"queries\": 10,\n   \"mrr\": 0.25,\n   \"misses\": [\n    {\n     \"id\": \"hard-tf-install\",\n     \"rank\": null,\n     \"top_url\": \"https://trafilatura.readthedocs.io/en/latest/quickstart.html\"\n    },\n    {\n     \"id\": \"hard-tx-storage\",\n     \"rank\": null,\n     \"top_url\": \"https://neuml.github.io/txtai/pipeline/data/segmentation/\"\n    },\n    {\n     \"id\": \"hard-tx-faq\",\n     \"rank\": null,\n     \"top_url\": \"https://trafilatura.readthedocs.io/en/latest/extraction-overview.html\"\n    },\n    {\n     \"id\": \"hard-dd-bulkload\",\n     \"rank\": null,\n     \"top_url\": \"https://neuml.github.io/txtai/workflow/\"\n    },\n    {\n     \"id\": \"hard-dd-strings\",\n     \"rank\": null,\n     \"top_url\": \"https://neuml.github.io/txtai/embeddings/query/\"\n    },\n    {\n     \"id\": \"hard-dd-export\",\n     \"rank\": null,\n     \"top_url\": \"https://neuml.github.io/txtai/embeddings/indexing/\"\n    },\n    {\n     \"id\": \"hard-dd-nested-docs\",\n     \"rank\": null,\n     \"top_url\": \"https://trafilatura.readthedocs.io/en/latest/tutorial-rag.html\"\n    }\n   ]\n  }\n },\n \"per_source\": {\n  \"trafilatura\": {\n   \"fetch_ratio\": 1.0,\n   \"extraction_yield\": 1.0\n  },\n  \"duckdb\": {\n   \"fetch_ratio\": 1.0,\n   \"extraction_yield\": 0.0\n  },\n  \"txtai\": {\n   \"fetch_ratio\": 1.0,\n   \"extraction_yield\": 1.0\n  }\n },\n \"chunks\": 284,\n \"chars_total\": 247925,\n \"per_page_chars\": {\n  \"/docs/2.0/data/appender.html\": 58,\n  \"/docs/2.0/data/csv/auto_detection.html\": 58,\n  \"/docs/2.0/data/csv/overview.html\": 58,\n  \"/docs/2.0/data/csv/reading_faulty_csv_files.html\": 58,\n  \"/docs/2.0/data/json/loading_json.html\": 49,\n  \"/docs/2.0/data/json/overview.html\": 58,\n  \"/docs/2.0/data/multiple_files/overview.html\": 58,\n  \"/docs/2.0/data/parquet/overview.html\": 58,\n  \"/docs/2.0/data/parquet/tips.html\": 58,\n  \"/docs/2.0/data/partitioning/hive_partitioning.html\": 58,\n  \"/docs/2.0/guides/file_formats/csv_import.html\": 58,\n  \"/docs/2.0/guides/file_formats/query_parquet.html\": 58,\n  \"/docs/2.0/sql/functions/list.html\": 53,\n  \"/docs/2.0/sql/functions/regular_expressions.html\": 58,\n  \"/docs/2.0/sql/functions/text.html\": 41,\n  \"/docs/2.0/sql/functions/window_functions.html\": 53,\n  \"/docs/2.0/sql/introduction.html\": 58,\n  \"/docs/2.0/sql/statements/attach.html\": 58,\n  \"/docs/2.0/sql/statements/copy.html\": 58,\n  \"/docs/2.0/sql/statements/create_macro.html\": 58,\n  \"/txtai/\": 1737,\n  \"/txtai/agent/\": 4958,\n  \"/txtai/api/\": 3685,\n  \"/txtai/embeddings/\": 4279,\n  \"/txtai/embeddings/configuration/\": 1464,\n  \"/txtai/embeddings/configuration/ann/\": 7373,\n  \"/txtai/embeddings/configuration/database/\": 2572,\n  \"/txtai/embeddings/configuration/graph/\": 2568,\n  \"/txtai/embeddings/configuration/scoring/\": 4997,\n  \"/txtai/embeddings/configuration/vectors/\": 8282,\n  \"/txtai/embeddings/indexing/\": 5126,\n  \"/txtai/embeddings/query/\": 9734,\n  \"/txtai/faq/\": 2486,\n  \"/txtai/install/\": 3791,\n  \"/txtai/pipeline/\": 1020,\n  \"/txtai/pipeline/data/segmentation/\": 6198,\n  \"/txtai/pipeline/data/textractor/\": 5229,\n  \"/txtai/pipeline/llm/rag/\": 13087,\n  \"/txtai/why/\": 897,\n  \"/txtai/workflow/\": 8741,\n  \"/en/latest/background.html\": 670,\n  \"/en/latest/corefunctions.html\": 17221,\n  \"/en/latest/crawls.html\": 7337,\n  \"/en/latest/deduplication.html\": 6755,\n  \"/en/latest/downloads.html\": 9284,\n  \"/en/latest/evaluation.html\": 14179,\n  \"/en/latest/extraction-overview.html\": 4906,\n  \"/en/latest/faq.html\": 7188,\n  \"/en/latest/index.html\": 4833,\n  \"/en/latest/installation.html\": 3983,\n  \"/en/latest/quickstart.html\": 3757,\n  \"/en/latest/settings.html\": 7066,\n  \"/en/latest/sources.html\": 7445,\n  \"/en/latest/troubleshooting.html\": 6374,\n  \"/en/latest/tutorial-chromadb.html\": 3282,\n  \"/en/latest/tutorial-rag.html\": 3192,\n  \"/en/latest/url-management.html\": 7127,\n  \"/en/latest/usage-api.html\": 2689,\n  \"/en/latest/usage-cli.html\": 17483,\n  \"/en/latest/usage-python.html\": 13806\n }\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-51e63570-025b-4913-9efe-896dd0b8628c",
+    "content": "[ref t4]\n{\n \"run_id\": \"incident\",\n \"matched_lines\": 22,\n \"offset\": 0,\n \"lines\": [\n  {\n   \"ts\": \"2026-11-28T05:16:08.966Z\",\n   \"level\": \"INFO\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"step_started\"\n  },\n  {\n   \"ts\": \"2026-11-28T05:16:08.998Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"duckdb\",\n   \"url\": \"https://duckdb.org/docs/2.0/data/appender.html\",\n   \"chars\": 58\n  },\n  {\n   \"ts\": \"2026-11-28T05:16:09.001Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"duckdb\",\n   \"url\": \"https://duckdb.org/docs/2.0/data/csv/auto_detection.html\",\n   \"chars\": 58\n  },\n  {\n   \"ts\": \"2026-11-28T05:16:09.018Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"duckdb\",\n   \"url\": \"https://duckdb.org/docs/2.0/data/csv/overview.html\",\n   \"chars\": 58\n  },\n  {\n   \"ts\": \"2026-11-28T05:16:09.061Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"duckdb\",\n   \"url\": \"https://duckdb.org/docs/2.0/data/csv/reading_faulty_csv_files.html\",\n   \"chars\": 58\n  },\n  {\n   \"ts\": \"2026-11-28T05:16:09.092Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"duckdb\",\n   \"url\": \"https://duckdb.org/docs/2.0/data/json/loading_json.html\",\n   \"chars\": 49\n  },\n  {\n   \"ts\": \"2026-11-28T05:16:09.126Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"duckdb\",\n   \"url\": \"https://duckdb.org/docs/2.0/data/json/overview.html\",\n   \"chars\": 58\n  },\n  {\n   \"ts\": \"2026-11-28T05:16:09.140Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"duckdb\",\n   \"url\": \"https://duckdb.org/docs/2.0/data/multiple_files/overview.html\",\n   \"chars\": 58\n  },\n  {\n   \"ts\": \"2026-11-28T05:16:09.156Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"duckdb\",\n   \"url\": \"https://duckdb.org/docs/2.0/data/parquet/overview.html\",\n   \"chars\": 58\n  },\n  {\n   \"ts\": \"2026-11-28T05:16:09.172Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"duckdb\",\n   \"url\": \"https://duckdb.org/docs/2.0/data/parquet/tips.html\",\n   \"chars\": 58\n  },\n  {\n   \"ts\": \"2026-11-28T05:16:09.188Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"duckdb\",\n   \"url\": \"https://duckdb.org/docs/2.0/data/partitioning/hive_partitioning.html\",\n   \"chars\": 58\n  },\n  {\n   \"ts\": \"2026-11-28T05:16:09.206Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"duckdb\",\n   \"url\": \"https://duckdb.org/docs/2.0/guides/file_formats/csv_import.html\",\n   \"chars\": 58\n  },\n  {\n   \"ts\": \"2026-11-28T05:16:09.220Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"duckdb\",\n   \"url\": \"https://duckdb.org/docs/2.0/guides/file_formats/query_parquet.html\",\n   \"chars\": 58\n  },\n  {\n   \"ts\": \"2026-11-28T05:16:09.236Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"duckdb\",\n   \"url\": \"https://duckdb.org/docs/2.0/sql/functions/list.html\",\n   \"chars\": 53\n  },\n  {\n   \"ts\": \"2026-11-28T05:16:09.284Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"duckdb\",\n   \"url\": \"https://duckdb.org/docs/2.0/sql/functions/regular_expressions.html\",\n   \"chars\": 58\n  },\n  {\n   \"ts\": \"2026-11-28T05:16:09.331Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"duckdb\",\n   \"url\": \"https://duckdb.org/docs/2.0/sql/functions/text.html\",\n   \"chars\": 41\n  },\n  {\n   \"ts\": \"2026-11-28T05:16:09.348Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"duckdb\",\n   \"url\": \"https://duckdb.org/docs/2.0/sql/functions/window_functions.html\",\n   \"chars\": 53\n  },\n  {\n   \"ts\": \"2026-11-28T05:16:09.348Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"duckdb\",\n   \"url\": \"https://duckdb.org/docs/2.0/sql/introduction.html\",\n   \"chars\": 58\n  },\n  {\n   \"ts\": \"2026-11-28T05:16:09.364Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"duckdb\",\n   \"url\": \"https://duckdb.org/docs/2.0/sql/statements/attach.html\",\n   \"chars\": 58\n  },\n  {\n   \"ts\": \"2026-11-28T05:16:09.379Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"duckdb\",\n   \"url\": \"https://duckdb.org/docs/2.0/sql/statements/copy.html\",\n   \"chars\": 58\n  },\n  {\n   \"ts\": \"2026-11-28T05:16:09.395Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"duckdb\",\n   \"url\": \"https://duckdb.org/docs/2.0/sql/statements/create_macro.html\",\n   \"chars\": 58\n  },\n  {\n   \"ts\": \"2026-11-28T05:16:10.203Z\",\n   \"level\": \"INFO\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"step_finished\",\n   \"duration_s\": 1.237,\n   \"docs\": 60,\n   \"empty_extractions\": 0,\n   \"short_extractions\": 20,\n   \"chars_total\": 247925,\n   \"chunks\": 284,\n   \"chunk_chars_min\": 41,\n   \"chunk_chars_median\": 1091.5,\n   \"chunk_chars_max\": 1199,\n   \"chunking\": {\n    \"chunk_size\": 1200,\n    \"chunk_overlap\": 150,\n    \"min_chunk_chars\": 100\n   }\n  }\n ]\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-9e88c2f5-9346-474f-b5c0-a41777a523ea",
+    "content": "[ref t5]\n{\n \"commits\": [\n  {\n   \"sha\": \"f351c1820b\",\n   \"date\": \"2026-11-22T10:00:00Z\",\n   \"message\": \"Include chars=0 in empty_extraction warnings\",\n   \"diff\": \" src/oncall/pipeline/silver.py | 2 +-\\n 1 file changed, 1 insertion(+), 1 deletion(-)\\n\\ndiff --git a/src/oncall/pipeline/silver.py b/src/oncall/pipeline/silver.py\\nindex 0c473a7..4d5d481 100644\\n--- a/src/oncall/pipeline/silver.py\\n+++ b/src/oncall/pipeline/silver.py\\n@@ -63,7 +63,7 @@ def run(ctx: RunContext, config: Config, store: Store) -> dict[str, Any]:\\n                         error=f\\\"{type(exc).__name__}: {exc}\\\"[:300])\\n         if not text:\\n             empty += 1\\n-            ctx.warning(\\\"empty_extraction\\\", source=page[\\\"source\\\"], url=page[\\\"url\\\"])\\n+            ctx.warning(\\\"empty_extraction\\\", source=page[\\\"source\\\"], url=page[\\\"url\\\"], chars=0)\\n         elif len(text) < config.extract.min_doc_chars:\\n             short += 1\\n             ctx.warning(\\\"short_extraction\\\", source=page[\\\"source\\\"], url=page[\\\"url\\\"], chars=len(text))\\n\"\n  },\n  {\n   \"sha\": \"0a8f16ca03\",\n   \"date\": \"2026-11-21T10:00:00Z\",\n   \"message\": \"Tweak summary docstring\",\n   \"diff\": \" src/oncall/pipeline/summary.py | 2 +-\\n 1 file changed, 1 insertion(+), 1 deletion(-)\\n\\ndiff --git a/src/oncall/pipeline/summary.py b/src/oncall/pipeline/summary.py\\nindex 6db75ae..8bb39ff 100644\\n--- a/src/oncall/pipeline/summary.py\\n+++ b/src/oncall/pipeline/summary.py\\n@@ -1,4 +1,4 @@\\n-\\\"\\\"\\\"Render a run.json as a short Markdown table (used for the GitHub Actions job summary).\\n+\\\"\\\"\\\"Render a run.json as a short Markdown table (one row per step) (used for the GitHub Actions job summary).\\n \\n     uv run python -m oncall.pipeline.summary data/runs/<run_id>/run.json >> \\\"$GITHUB_STEP_SUMMARY\\\"\\n \\\"\\\"\\\"\\n\"\n  },\n  {\n   \"sha\": \"83d6da9952\",\n   \"date\": \"2026-11-20T10:00:00Z\",\n   \"message\": \"Pipeline baseline\",\n   \"diff_summary\": \"initial commit adding 26 files\"\n  }\n ]\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 2 used, 18 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: investigate. Call commit_hypothesis by turn 8."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-b19ac7dd-ecc8-41c4-97fd-5d5df10fe19f",
+      "type": "function",
+      "function": {
+       "name": "list_files",
+       "arguments": "{\"path\": \"repo\"}"
+      }
+     },
+     {
+      "id": "call-f0d11302-5d93-4623-b56e-5797e3e60f51",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"path\": \"repo/src/oncall/pipeline/silver.py\", \"max_lines\": 120}"
+      }
+     }
+    ],
+    "reasoning_content": "The duckdb source pages extract to only ~58 chars each \u2014 all 20 duckdb pages. That's suspicious: either the source HTML changed (html_structure_change) or the source content is blank/broken (corrupted_source). Need to check whether extraction code is at fault. Let me look at the extractor code and the fetched bronze pages for duckdb.\n\nLet's inspect the repo files and data dir."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-b19ac7dd-ecc8-41c4-97fd-5d5df10fe19f",
+    "content": "[ref t6]\n{\n \"path\": \"repo\",\n \"entries\": [\n  \"config/\",\n  \"protected_paths.txt\",\n  \"pyproject.toml\",\n  \"README.md\",\n  \"src/\",\n  \"uv.lock\"\n ]\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-f0d11302-5d93-4623-b56e-5797e3e60f51",
+    "content": "[ref t7]\n{\n \"path\": \"repo/src/oncall/pipeline/silver.py\",\n \"total_lines\": 93,\n \"offset_line\": 0,\n \"text\": \"\\\"\\\"\\\"Silver: extract clean text from each bronze page with trafilatura, then chunk it.\\\"\\\"\\\"\\n\\nfrom __future__ import annotations\\n\\nimport hashlib\\nimport json\\nimport statistics\\nimport warnings\\nfrom pathlib import Path\\nfrom typing import Any\\n\\nfrom oncall.config import Config\\nfrom oncall.pipeline import cache\\nfrom oncall.pipeline.chunking import chunk_text\\nfrom oncall.pipeline.chunking import validate as validate_chunking\\nfrom oncall.pipeline.runlog import RunContext, StepFailed\\nfrom oncall.pipeline.store import Store\\n\\nwith warnings.catch_warnings():  # urllib3 warns about optional SOCKS support on import\\n    warnings.simplefilter(\\\"ignore\\\")\\n    import trafilatura\\n\\n\\ndef extract(html: bytes, url: str, include_tables: bool) -> tuple[str, str | None]:\\n    \\\"\\\"\\\"Return (text, title). Empty text means trafilatura found no main content.\\\"\\\"\\\"\\n    k = cache.key(\\\"extract-v1\\\", cache.source_digest(__file__), trafilatura.__version__, url, str(include_tables), html)\\n    hit = cache.get(\\\"extract\\\", k)\\n    if hit is not None:\\n        text, title = json.loads(hit)\\n        return text, title\\n    doc = trafilatura.bare_extraction(\\n        html, url=url, include_comments=False, include_tables=include_tables,\\n        with_metadata=True,\\n    )\\n    result = (\\\"\\\", None) if not doc else ((doc.text or \\\"\\\").strip(), doc.title)\\n    cache.put(\\\"extract\\\", k, json.dumps(result).encode())\\n    return result\\n\\n\\ndef run(ctx: RunContext, config: Config, store: Store) -> dict[str, Any]:\\n    try:\\n        validate_chunking(config.chunking)\\n    except ValueError as exc:\\n        raise StepFailed(f\\\"invalid chunking config: {exc}\\\", code=\\\"invalid_chunking_config\\\") from exc\\n\\n    pages = store.query(\\n        \\\"SELECT source, url, raw_path FROM bronze_pages WHERE run_id = ? AND ok ORDER BY source, url\\\",\\n        [ctx.run_id],\\n    )\\n    if not pages:\\n        raise StepFailed(\\\"no bronze pages to extract\\\", code=\\\"no_input\\\")\\n\\n    docs: list[dict[str, Any]] = []\\n    chunks: list[dict[str, Any]] = []\\n    empty = short = 0\\n    for page in pages:\\n        try:\\n            text, title = extract(Path(page[\\\"raw_path\\\"]).read_bytes(), page[\\\"url\\\"],\\n                                  config.extract.include_tables)\\n        except Exception as exc:  # one unreadable page is counted, not fatal\\n            text, title = \\\"\\\", None\\n            ctx.warning(\\\"extraction_error\\\", source=page[\\\"source\\\"], url=page[\\\"url\\\"],\\n                        error=f\\\"{type(exc).__name__}: {exc}\\\"[:300])\\n        if not text:\\n            empty += 1\\n            ctx.warning(\\\"empty_extraction\\\", source=page[\\\"source\\\"], url=page[\\\"url\\\"], chars=0)\\n        elif len(text) < config.extract.min_doc_chars:\\n            short += 1\\n            ctx.warning(\\\"short_extraction\\\", source=page[\\\"source\\\"], url=page[\\\"url\\\"], chars=len(text))\\n        docs.append({\\\"run_id\\\": ctx.run_id, \\\"source\\\": page[\\\"source\\\"], \\\"url\\\": page[\\\"url\\\"],\\n                     \\\"title\\\": title, \\\"chars\\\": len(text), \\\"text\\\": text})\\n        for i, piece in enumerate(chunk_text(text, config.chunking) if text else []):\\n            chunk_id = hashlib.sha256(f\\\"{page['url']}#{i}\\\".encode()).hexdigest()[:16]\\n            chunks.append({\\\"run_id\\\": ctx.run_id, \\\"chunk_id\\\": chunk_id, \\\"source\\\": page[\\\"source\\\"],\\n                           \\\"url\\\": page[\\\"url\\\"], \\\"chunk_index\\\": i, \\\"chars\\\": len(piece), \\\"text\\\": piece})\\n    store.insert(\\\"silver_docs\\\", docs)\\n    store.insert(\\\"silver_chunks\\\", chunks)\\n\\n    sizes = [c[\\\"chars\\\"] for c in chunks]\\n    metrics = {\\n        \\\"docs\\\": len(docs),\\n        \\\"empty_extractions\\\": empty,\\n        \\\"short_extractions\\\": short,\\n        \\\"chars_total\\\": sum(d[\\\"chars\\\"] for d in docs),\\n        \\\"chunks\\\": len(chunks),\\n        \\\"chunk_chars_min\\\": min(sizes) if sizes else None,\\n        \\\"chunk_chars_median\\\": statistics.median(sizes) if sizes else None,\\n        \\\"chunk_chars_max\\\": max(sizes) if sizes else None,\\n        \\\"chunking\\\": vars(config.chunking),\\n    }\\n    if not chunks:\\n        raise StepFailed(\\\"extraction and chunking produced no chunks\\\", code=\\\"no_chunks\\\", metrics=metrics)\\n    return metrics\"\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 3 used, 17 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: investigate. Call commit_hypothesis by turn 8."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-fc89a7e1-ea42-4ee8-a11b-979e9b70036e",
+      "type": "function",
+      "function": {
+       "name": "list_files",
+       "arguments": "{\"path\": \"repo/config\"}"
+      }
+     },
+     {
+      "id": "call-6039fb8a-64b7-4aae-a5ce-d6d11eea6585",
+      "type": "function",
+      "function": {
+       "name": "list_files",
+       "arguments": "{\"path\": \"repo/src/oncall\"}"
+      }
+     }
+    ],
+    "reasoning_content": "Now, let's look at the config and the fetcher for duckdb, plus a bronze page fixture. Let's list config dir and src tree."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-fc89a7e1-ea42-4ee8-a11b-979e9b70036e",
+    "content": "[ref t8]\n{\n \"path\": \"repo/config\",\n \"entries\": [\n  \"pipeline.toml\",\n  \"sources.toml\"\n ]\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-6039fb8a-64b7-4aae-a5ce-d6d11eea6585",
+    "content": "[ref t9]\n{\n \"path\": \"repo/src/oncall\",\n \"entries\": [\n  \"__init__.py\",\n  \"__pycache__/\",\n  \"checks/\",\n  \"config.py\",\n  \"pipeline/\"\n ]\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 4 used, 16 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: investigate. Call commit_hypothesis by turn 8."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-870e5d24-c387-4b9d-b53e-50ea8f9166d7",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"max_lines\": 200, \"path\": \"repo/config/sources.toml\"}"
+      }
+     },
+     {
+      "id": "call-68379d4b-0b0f-46cb-b053-db5ea4c1d2ba",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"max_lines\": 200, \"path\": \"repo/config/pipeline.toml\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-870e5d24-c387-4b9d-b53e-50ea8f9166d7",
+    "content": "[ref t10]\n{\n \"path\": \"repo/config/sources.toml\",\n \"total_lines\": 53,\n \"offset_line\": 0,\n \"text\": \"# Documentation sources fetched by the bronze step.\\n# robots.txt and licences checked on 2026-11-24:\\n#   trafilatura  robots.txt allows all; Apache-2.0\\n#   txtai        no robots.txt (404); Apache-2.0 (site footer says so too)\\n#   duckdb       robots.txt disallows /docs/1.3 and older only; MIT (duckdb-web).\\n#                Unversioned and /docs/stable/ URLs are meta-refresh stubs pointing at\\n#                /docs/2.0/, so the current version is pinned here (decided 2026-11-24).\\n# A fixed page list (not a crawl) keeps the corpus, and so the golden queries, stable.\\n\\n[crawl]\\nuser_agent = \\\"rag-oncall-agent/0.1 (demo docs crawler; low rate)\\\"\\nmin_delay_s = 2.0      # per host, between requests\\ntimeout_s = 30\\nmax_attempts = 3       # retries only on 5xx and connection errors\\n\\n[[sources]]\\nname = \\\"trafilatura\\\"\\nbase_url = \\\"https://trafilatura.readthedocs.io/en/latest/\\\"\\nlicense = \\\"Apache-2.0\\\"\\npages = [\\n  \\\"index.html\\\", \\\"quickstart.html\\\", \\\"installation.html\\\", \\\"usage-python.html\\\",\\n  \\\"usage-cli.html\\\", \\\"usage-api.html\\\", \\\"corefunctions.html\\\", \\\"settings.html\\\",\\n  \\\"crawls.html\\\", \\\"downloads.html\\\", \\\"url-management.html\\\", \\\"deduplication.html\\\",\\n  \\\"evaluation.html\\\", \\\"troubleshooting.html\\\", \\\"faq.html\\\", \\\"sources.html\\\",\\n  \\\"tutorial-rag.html\\\", \\\"tutorial-chromadb.html\\\", \\\"extraction-overview.html\\\", \\\"background.html\\\",\\n]\\n\\n[[sources]]\\nname = \\\"txtai\\\"\\nbase_url = \\\"https://neuml.github.io/txtai/\\\"\\nlicense = \\\"Apache-2.0\\\"\\npages = [\\n  \\\"\\\", \\\"install/\\\", \\\"why/\\\", \\\"embeddings/\\\", \\\"embeddings/configuration/\\\",\\n  \\\"embeddings/configuration/vectors/\\\", \\\"embeddings/configuration/ann/\\\",\\n  \\\"embeddings/configuration/database/\\\", \\\"embeddings/configuration/scoring/\\\",\\n  \\\"embeddings/configuration/graph/\\\", \\\"embeddings/indexing/\\\", \\\"embeddings/query/\\\",\\n  \\\"pipeline/\\\", \\\"pipeline/llm/rag/\\\", \\\"pipeline/data/textractor/\\\",\\n  \\\"pipeline/data/segmentation/\\\", \\\"workflow/\\\", \\\"agent/\\\", \\\"api/\\\", \\\"faq/\\\",\\n]\\n\\n[[sources]]\\nname = \\\"duckdb\\\"\\nbase_url = \\\"https://duckdb.org/docs/2.0/\\\"\\nlicense = \\\"MIT\\\"\\npages = [\\n  \\\"data/csv/overview.html\\\", \\\"data/csv/auto_detection.html\\\", \\\"data/csv/reading_faulty_csv_files.html\\\",\\n  \\\"data/json/overview.html\\\", \\\"data/json/loading_json.html\\\", \\\"data/parquet/overview.html\\\",\\n  \\\"data/parquet/tips.html\\\", \\\"data/partitioning/hive_partitioning.html\\\", \\\"data/multiple_files/overview.html\\\",\\n  \\\"data/appender.html\\\", \\\"guides/file_formats/csv_import.html\\\", \\\"guides/file_formats/query_parquet.html\\\",\\n  \\\"sql/introduction.html\\\", \\\"sql/functions/window_functions.html\\\", \\\"sql/functions/list.html\\\",\\n  \\\"sql/functions/text.html\\\", \\\"sql/functions/regular_expressions.html\\\", \\\"sql/statements/copy.html\\\",\\n  \\\"sql/statements/attach.html\\\", \\\"sql/statements/create_macro.html\\\",\\n]\"\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-68379d4b-0b0f-46cb-b053-db5ea4c1d2ba",
+    "content": "[ref t11]\n{\n \"path\": \"repo/config/pipeline.toml\",\n \"total_lines\": 19,\n \"offset_line\": 0,\n \"text\": \"# Pipeline settings. The on-call agent MAY edit this file in a patch.\\n\\n[extract]\\ninclude_tables = true\\nmin_doc_chars = 200        # documents shorter than this are logged as short extractions\\n\\n[chunking]\\nchunk_size = 1200          # target maximum characters per chunk\\nchunk_overlap = 150        # characters carried over from the previous chunk\\nmin_chunk_chars = 100      # a trailing piece shorter than this is merged into the previous chunk\\n\\n[embedding]\\nmodel = \\\"sentence-transformers/all-MiniLM-L6-v2\\\"\\ndim = 384                  # vector width of the LanceDB table; must match the model's output\\nbatch_size = 64\\nnormalize = true\\n\\n[retrieval]\\ntop_k = 5\"\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 5 used, 15 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: investigate. Call commit_hypothesis by turn 8."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-ac34f2ee-bf17-4ad1-90d0-4b63c3903d3b",
+      "type": "function",
+      "function": {
+       "name": "list_files",
+       "arguments": "{\"path\": \"data\"}"
+      }
+     },
+     {
+      "id": "call-64e16ab0-353d-4731-828a-896d8059cd28",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"max_lines\": 120, \"path\": \"repo/protected_paths.txt\"}"
+      }
+     }
+    ],
+    "reasoning_content": "Now I want to look at the actual bronze page content for a duckdb page \u2014 58 chars extracted. Is the HTML page serving a stub? Config comment says unversioned and /docs/stable/ URLs are meta-refresh stubs pointing at /docs/2.0/. The config pins /docs/2.0/. Maybe duckdb.org moved to /docs/stable/ as real content, and /docs/2.0/ is now a stub? But the config comment dated 2026-11-24 says the reverse. Hmm \u2014 but perhaps the site changed again: now /docs/2.0/ URLs are meta-refresh stubs pointing at /docs/stable/, so extraction yields 58 chars (\"Redirecting...\" text). That would be html_structure_change: source still serves content but the text the pipeline fetches and extracts from it is missing/wrong. But wait \u2014 could it be corrupted_source (blank pages)? Let's check the raw HTML.\n\nWhere's the bronze data? data/runs/incident/... Let me look."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-ac34f2ee-bf17-4ad1-90d0-4b63c3903d3b",
+    "content": "[ref t12]\n{\n \"path\": \"data\",\n \"entries\": [\n  \"bronze/\",\n  \"runs/\"\n ]\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-64e16ab0-353d-4731-828a-896d8059cd28",
+    "content": "[ref t13]\n{\n \"path\": \"repo/protected_paths.txt\",\n \"total_lines\": 4,\n \"offset_line\": 0,\n \"text\": \"# Paths a patch may never change. Enforced by the sandbox tool.\\n# One path prefix per line, relative to the repo root, forward slashes.\\nsrc/oncall/checks/\\nprotected_paths.txt\"\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 6 used, 14 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: investigate. Call commit_hypothesis by turn 8."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-aad1f1f9-f279-45b1-bc7f-bd9f82546c5b",
+      "type": "function",
+      "function": {
+       "name": "list_files",
+       "arguments": "{\"path\": \"data/bronze\"}"
+      }
+     },
+     {
+      "id": "call-32749f31-61a4-4083-8f93-641cdd08fd75",
+      "type": "function",
+      "function": {
+       "name": "list_files",
+       "arguments": "{\"path\": \"repo/src/oncall/pipeline\"}"
+      }
+     }
+    ],
+    "reasoning_content": "Let me look at the bronze data for duckdb pages to see if the HTML is a JS shell or if the extraction is failing due to the extractor config. I want to inspect the actual HTML of one duckdb page, and check the bronze step/fetcher code.\n\nI'm at turn 6; must commit hypothesis by turn 8. Let me do a combined lookup: bronze dir listing, and read the fetcher code."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-aad1f1f9-f279-45b1-bc7f-bd9f82546c5b",
+    "content": "[ref t14]\n{\n \"path\": \"data/bronze\",\n \"entries\": [\n  \"incident/\"\n ]\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-32749f31-61a4-4083-8f93-641cdd08fd75",
+    "content": "[ref t15]\n{\n \"path\": \"repo/src/oncall/pipeline\",\n \"entries\": [\n  \"__init__.py\",\n  \"__pycache__/\",\n  \"bronze.py\",\n  \"cache.py\",\n  \"chunking.py\",\n  \"embed.py\",\n  \"fetch.py\",\n  \"gold.py\",\n  \"runlog.py\",\n  \"runner.py\",\n  \"silver.py\",\n  \"store.py\",\n  \"summary.py\"\n ]\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 7 used, 13 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: investigate (no hypothesis committed yet). Your next reply must call commit_hypothesis."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-08f1e29c-eca6-444d-8c16-ef2088f9887b",
+      "type": "function",
+      "function": {
+       "name": "list_files",
+       "arguments": "{\"path\": \"data/bronze/incident\"}"
+      }
+     },
+     {
+      "id": "call-61bbc7eb-d897-46b3-a2b0-8a55054944b8",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"max_lines\": 120, \"path\": \"repo/src/oncall/pipeline/bronze.py\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-08f1e29c-eca6-444d-8c16-ef2088f9887b",
+    "content": "[ref t16]\n{\n \"path\": \"data/bronze/incident\",\n \"entries\": [\n  \"duckdb/\",\n  \"trafilatura/\",\n  \"txtai/\"\n ]\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-61bbc7eb-d897-46b3-a2b0-8a55054944b8",
+    "content": "[ref t17]\n{\n \"path\": \"repo/src/oncall/pipeline/bronze.py\",\n \"total_lines\": 74,\n \"offset_line\": 0,\n \"text\": \"\\\"\\\"\\\"Bronze: fetch each configured page and store the raw HTML plus one row per page.\\\"\\\"\\\"\\n\\nfrom __future__ import annotations\\n\\nimport hashlib\\nimport re\\nfrom itertools import zip_longest\\nfrom pathlib import Path\\nfrom typing import Any\\n\\nfrom oncall.config import Config\\nfrom oncall.pipeline.fetch import Fetcher, FetchResult\\nfrom oncall.pipeline.runlog import RunContext, StepFailed, utc_now\\nfrom oncall.pipeline.store import Store\\n\\n\\ndef slug(url: str) -> str:\\n    \\\"\\\"\\\"Stable, filesystem-safe file name for a URL.\\\"\\\"\\\"\\n    tail = re.sub(r\\\"^https?://[^/]+/\\\", \\\"\\\", url).strip(\\\"/\\\") or \\\"index\\\"\\n    safe = re.sub(r\\\"[^A-Za-z0-9._-]+\\\", \\\"_\\\", tail)[:80]\\n    return f\\\"{safe}-{hashlib.sha256(url.encode()).hexdigest()[:8]}.html\\\"\\n\\n\\ndef interleaved(config: Config) -> list[tuple[str, str]]:\\n    \\\"\\\"\\\"(source, url) pairs, round-robin across sources so per-host delays overlap.\\\"\\\"\\\"\\n    lists = [[(s.name, u) for u in s.urls()] for s in config.sources]\\n    return [pair for group in zip_longest(*lists) for pair in group if pair]\\n\\n\\ndef run(ctx: RunContext, config: Config, fetcher: Fetcher, store: Store, raw_dir: Path) -> dict[str, Any]:\\n    rows: list[dict[str, Any]] = []\\n    per_source: dict[str, dict[str, int]] = {s.name: {\\\"ok\\\": 0, \\\"failed\\\": 0} for s in config.sources}\\n    for source, url in interleaved(config):\\n        try:\\n            result = fetcher.fetch(url)\\n        except Exception as exc:  # a fetcher bug or odd protocol error fails one page, not the step\\n            result = FetchResult(url, None, None, b\\\"\\\", 1, error=f\\\"{type(exc).__name__}: {exc}\\\"[:300])\\n        path = None\\n        digest = None\\n        if result.ok:\\n            if not result.body.strip():\\n                ctx.warning(\\\"empty_body\\\", source=source, url=url)\\n            target = raw_dir / source / slug(url)\\n            target.parent.mkdir(parents=True, exist_ok=True)\\n            target.write_bytes(result.body)\\n            path = str(target)\\n            digest = hashlib.sha256(result.body).hexdigest()\\n            per_source[source][\\\"ok\\\"] += 1\\n            ctx.info(\\\"page_fetched\\\", source=source, url=url, status=result.status,\\n                     bytes=len(result.body), attempts=result.attempts)\\n        else:\\n            per_source[source][\\\"failed\\\"] += 1\\n            ctx.warning(\\\"page_fetch_failed\\\", source=source, url=url, status=result.status,\\n                        attempts=result.attempts, error=result.error)\\n        rows.append({\\n            \\\"run_id\\\": ctx.run_id, \\\"source\\\": source, \\\"url\\\": url, \\\"final_url\\\": result.final_url,\\n            \\\"http_status\\\": result.status, \\\"ok\\\": result.ok, \\\"bytes\\\": len(result.body),\\n            \\\"sha256\\\": digest, \\\"raw_path\\\": path, \\\"fetched_utc\\\": utc_now(),\\n            \\\"attempts\\\": result.attempts, \\\"error\\\": result.error,\\n        })\\n    store.insert(\\\"bronze_pages\\\", rows)\\n\\n    metrics = {\\n        \\\"pages_requested\\\": len(rows),\\n        \\\"pages_ok\\\": sum(r[\\\"ok\\\"] for r in rows),\\n        \\\"pages_failed\\\": sum(not r[\\\"ok\\\"] for r in rows),\\n        \\\"bytes_total\\\": sum(r[\\\"bytes\\\"] for r in rows),\\n        \\\"per_source\\\": per_source,\\n    }\\n    dead = [name for name, c in per_source.items() if c[\\\"ok\\\"] == 0]\\n    if dead:\\n        raise StepFailed(f\\\"no pages fetched for source(s): {', '.join(dead)}\\\", code=\\\"source_unavailable\\\",\\n                         metrics=metrics)\\n    return metrics\"\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 8 used, 12 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: investigate (no hypothesis committed yet). Your next reply must call commit_hypothesis."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-3c405654-ac58-4cc7-abc3-613027c191f8",
+      "type": "function",
+      "function": {
+       "name": "commit_hypothesis",
+       "arguments": "{\"category\": \"html_structure_change\", \"intended_action\": \"fix\", \"evidence_refs\": [\"t1\", \"t3\", \"t4\"]}"
+      }
+     },
+     {
+      "id": "call-277245ab-7364-4473-8bd2-441698fd7f75",
+      "type": "function",
+      "function": {
+       "name": "record_evidence",
+       "arguments": "{\"ref\": \"t3\", \"quote\": \"\\\"/docs/2.0/sql/statements/attach.html\\\": 58,\", \"note\": \"every duckdb page extracts ~41-58 chars while other sources are thousands\"}"
+      }
+     },
+     {
+      "id": "call-f9b7d8df-f4ba-4bb6-a2cb-a3544f234105",
+      "type": "function",
+      "function": {
+       "name": "record_evidence",
+       "arguments": "{\"ref\": \"t2\", \"quote\": \"\\\"pages_ok\\\": 60,\", \"note\": \"bronze fetched all 60 pages fine; failure is downstream in extraction\"}"
+      }
+     }
+    ],
+    "reasoning_content": "I must commit a hypothesis now. But I haven't looked at the raw HTML yet. My working hypothesis: html_structure_change for duckdb \u2014 the pages still serve content but extraction gets 58 chars.\n\nBut I should be careful \u2014 could be corrupted_source (pages served are blank/broken). Difference: html_structure_change = source serves content but the text pipeline fetches/extracts is missing or wrong (e.g., JS-rendered content, changed HTML structure). corrupted_source = source serves pages whose own content is blank/broken/truncated/wrong.\n\nIf the duckdb pages are meta-refresh stubs / JS-driven, extraction returns only nav/footer text. If pages serve actual content but trafilatura fails... Let me commit tentatively html_structure_change, then inspect raw HTML in the act phase (I have turns left; the commit isn't final until I change it with new evidence).\n\nActually I have 12 turns and 3 sandbox runs. I'll commit html_structure_change with evidence, then investigate the raw HTML.\n\nLet me record evidence first? record_evidence calls count as tool calls in the same turn. I can do commit_hypothesis plus record_evidence in the same reply? The commit ends the investigate phase; probably fine to also record evidence. Let's commit and record in one turn."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-3c405654-ac58-4cc7-abc3-613027c191f8",
+    "content": "{\"committed\": true, \"phase\": \"act\", \"next\": \"test a patch with run_pipeline_sandbox; submit a fix, or a handoff if none passes\"}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-277245ab-7364-4473-8bd2-441698fd7f75",
+    "content": "{\"kept\": true, \"evidence_kept\": 1}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-f9b7d8df-f4ba-4bb6-a2cb-a3544f234105",
+    "content": "{\"kept\": true, \"evidence_kept\": 2}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 9 used, 11 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: act. Committed: html_structure_change (fix). submit_report is required from turn 19.\nEvidence kept so far:\n- t3: \"\"/docs/2.0/sql/statements/attach.html\": 58,\" (every duckdb page extracts ~41-58 chars while other sources are thousands)\n- t2: \"\"pages_ok\": 60,\" (bronze fetched all 60 pages fine; failure is downstream in extraction)"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-c2e5e59c-7242-4421-971e-50daa26c0408",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"path\":\"data/bronze/incident/duckdb\"}"
+      }
+     }
+    ],
+    "reasoning_content": "Now I need to look at the actual bronze HTML for a duckdb page to confirm it's a structure change (e.g., content in <script> JSON, or content rendered client-side, or new markup trafilatura can't handle). Let's inspect a file."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-c2e5e59c-7242-4421-971e-50daa26c0408",
+    "content": "[ref t18]\n{\n \"error\": \"data/bronze/incident/duckdb is not a file\"\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 10 used, 10 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: act. Committed: html_structure_change (fix). submit_report is required from turn 19.\nEvidence kept so far:\n- t3: \"\"/docs/2.0/sql/statements/attach.html\": 58,\" (every duckdb page extracts ~41-58 chars while other sources are thousands)\n- t2: \"\"pages_ok\": 60,\" (bronze fetched all 60 pages fine; failure is downstream in extraction)"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-d836e158-4f9a-4e6c-9fa2-a06892f61cc7",
+      "type": "function",
+      "function": {
+       "name": "list_files",
+       "arguments": "{\"path\": \"data/bronze/incident/duckdb\"}"
+      }
+     }
+    ],
+    "reasoning_content": "Need to find the raw HTML file. Directory listing with list_files? Let's use list_files on data/bronze/incident/duckdb.\n\nBut wait \u2014 is data/ readable? Yes, we read data/bronze. But maybe data files can be read via read_file. Let's list.\n\nActually a better approach: check the fetch.py and extract settings; but crucially, what HTML is the duckdb page? Let me list and read a raw file (truncated to first 300 lines).\n\nAlso consider: maybe the duckdb pages are JS-rendered / the /docs/2.0/ content requires... The sources.toml comment says \"Unversioned and /docs/stable/ URLs are meta-refresh stubs pointing at /docs/2.0/\". Interesting \u2014 maybe /docs/2.0/ is actually the stub? Hmm, or duckdb.org changed docs: current version might be 2.0 but the pages are stubs redirecting to a new location.\n\nLet me look at raw HTML."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-d836e158-4f9a-4e6c-9fa2-a06892f61cc7",
+    "content": "[ref t19]\n{\n \"path\": \"data/bronze/incident/duckdb\",\n \"entries\": [\n  \"docs_2.0_data_appender.html-d831c4ef.html\",\n  \"docs_2.0_data_csv_auto_detection.html-d0a7bd01.html\",\n  \"docs_2.0_data_csv_overview.html-6d418053.html\",\n  \"docs_2.0_data_csv_reading_faulty_csv_files.html-f3dcc6a3.html\",\n  \"docs_2.0_data_json_loading_json.html-b12abcf4.html\",\n  \"docs_2.0_data_json_overview.html-e1b8a042.html\",\n  \"docs_2.0_data_multiple_files_overview.html-f3a37cae.html\",\n  \"docs_2.0_data_parquet_overview.html-0fe61c6e.html\",\n  \"docs_2.0_data_parquet_tips.html-5c12f6e2.html\",\n  \"docs_2.0_data_partitioning_hive_partitioning.html-e6c25d1d.html\",\n  \"docs_2.0_guides_file_formats_csv_import.html-4e1d0619.html\",\n  \"docs_2.0_guides_file_formats_query_parquet.html-08db45ff.html\",\n  \"docs_2.0_sql_functions_list.html-4dfa56a5.html\",\n  \"docs_2.0_sql_functions_regular_expressions.html-e2596d9c.html\",\n  \"docs_2.0_sql_functions_text.html-c16afec0.html\",\n  \"docs_2.0_sql_functions_window_functions.html-932f1628.html\",\n  \"docs_2.0_sql_introduction.html-b2367293.html\",\n  \"docs_2.0_sql_statements_attach.html-2e1f6c0d.html\",\n  \"docs_2.0_sql_statements_copy.html-50d6efd5.html\",\n  \"docs_2.0_sql_statements_create_macro.html-f3abd709.html\"\n ]\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 11 used, 9 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: act. Committed: html_structure_change (fix). submit_report is required from turn 19.\nEvidence kept so far:\n- t3: \"\"/docs/2.0/sql/statements/attach.html\": 58,\" (every duckdb page extracts ~41-58 chars while other sources are thousands)\n- t2: \"\"pages_ok\": 60,\" (bronze fetched all 60 pages fine; failure is downstream in extraction)"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-5c89e4b1-d30e-46a7-b015-c4b1c511f737",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"max_lines\": 40, \"path\": \"data/bronze/incident/duckdb/docs_2.0_sql_statements_attach.html-2e1f6c0d.html\"}"
+      }
+     }
+    ],
+    "reasoning_content": "I need to inspect a duckdb raw HTML file to see the structure. Let me read it (partially)."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-5c89e4b1-d30e-46a7-b015-c4b1c511f737",
+    "content": "[ref t20]\n{\n \"path\": \"data/bronze/incident/duckdb/docs_2.0_sql_statements_attach.html-2e1f6c0d.html\",\n \"total_lines\": 822,\n \"offset_line\": 0,\n \"text\": \"<!DOCTYPE html>\\n<html lang=\\\"en\\\">\\n<head>\\n\\t<meta charset=\\\"utf-8\\\">\\n\\t<meta name=\\\"viewport\\\" content=\\\"width=device-width, initial-scale=1.0, maximum-scale=1.0\\\">\\n\\t\\n\\t<title>ATTACH and DETACH Statements \\u2013 DuckDB</title>\\n\\t\\n\\n\\t<script data-cfasync=\\\"false\\\"></script>\\n\\n\\t<script></script>\\n\\n\\n\\t<link rel=\\\"stylesheet\\\" href=\\\"/css/main.css?7dfc26a6a9\\\">\\n\\t<link rel=\\\"preload\\\" href=\\\"/css/webfont/SuisseIntl-Regular-WebXL.woff2\\\" as=\\\"font\\\" type=\\\"font/woff2\\\" crossorigin>\\n\\t<link rel=\\\"preload\\\" href=\\\"/css/webfont/JetBrainsMono/woff2/JetBrainsMono-Regular.woff2\\\" as=\\\"font\\\" type=\\\"font/woff2\\\" crossorigin>\\n\\t\\n\\t<link rel=\\\"stylesheet\\\" href=\\\"/css/railroad.css?20bfc11538\\\">\\n\\t\\n\\n\\t<link rel=\\\"apple-touch-icon\\\" sizes=\\\"180x180\\\" href=\\\"/images/favicon/apple-touch-icon.png\\\">\\t\\n\\t<link rel=\\\"icon\\\" type=\\\"image/png\\\" sizes=\\\"32x32\\\" href=\\\"/images/favicon/favicon-32x32.png\\\">\\n\\t<link rel=\\\"icon\\\" type=\\\"image/png\\\" sizes=\\\"16x16\\\" href=\\\"/images/favicon/favicon-16x16.png\\\">\\n\\t<link rel=\\\"manifest\\\" href=\\\"/images/favicon/site.webmanifest\\\">\\n\\t<link rel=\\\"mask-icon\\\" href=\\\"/images/favicon/safari-pinned-tab.svg\\\" color=\\\"#5bbad5\\\">\\n\\t<link rel=\\\"shortcut icon\\\" href=\\\"/images/favicon/favicon.ico\\\">\\n\\t<meta name=\\\"msapplication-TileColor\\\" content=\\\"#000000\\\">\\n\\t<meta name=\\\"msapplication-config\\\" content=\\\"/images/favicon/browserconfig.xml\\\">\\n\\t<meta name=\\\"theme-color\\\" content=\\\"#ffffff\\\">\\n\\t<meta http-equiv=\\\"Content-Security-Policy\\\" content=\\\"upgrade-insecure-requests\\\">\\n\\n\\t<!-- Begin Jekyll SEO tag v2.9.1 -->\\n<meta name=\\\"generator\\\" content=\\\"Jekyll v4.4.1\\\">\\n<meta property=\\\"og:title\\\" content=\\\"ATTACH and DETACH Statements\\\">\\n<meta name=\\\"author\\\" content=\\\"GitHub User\\\">\\n<meta property=\\\"og:locale\\\" content=\\\"en_US\\\">\\n<meta name=\\\"description\\\" content=\\\"DuckDB allows attaching to and detaching from database files. Attach the database file.db with the alias inferred from the name (file): ATTACH 'file.db'; Attach the database file.db with an explicit alias (file_db): ATTACH 'file.db' AS file_db; Attach the database file.db in read only mode: ATTACH 'file.db' (READ_ONLY); Attach the database file.db with a block size of 16 kB: ATTACH 'file.db' (BLOCK_SIZE 16_384); Attach the database file.db with a row group size  ...[cut]\\n<meta name=\\\"twitter:description\\\" property=\\\"og:description\\\" content=\\\"DuckDB allows attaching to and detaching from database files. Attach the database file.db with the alias inferred from the name (file): ATTACH 'file.db'; Attach the database file.db with an explicit alias (file_db): ATTACH 'file.db' AS file_db; Attach the database file.db in read only mode: ATTACH 'file.db' (READ_ONLY); Attach the database file.db with a block size of 16 kB: ATTACH 'file.db' (BLOCK_SIZE 16_384); Attach the datab ...[cut]\\n<link rel=\\\"canonical\\\" href=\\\"https://duckdb.org/docs/2.0/sql/statements/attach.html\\\">\",\n \"truncated\": true,\n \"note\": \"782 more lines (use offset_line=40); 2 long lines cut to 500 chars\"\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 12 used, 8 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: act. Committed: html_structure_change (fix). submit_report is required from turn 19.\nEvidence kept so far:\n- t3: \"\"/docs/2.0/sql/statements/attach.html\": 58,\" (every duckdb page extracts ~41-58 chars while other sources are thousands)\n- t2: \"\"pages_ok\": 60,\" (bronze fetched all 60 pages fine; failure is downstream in extraction)"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-ae1e2f03-9b11-4c26-9dbf-df2cd6d1b49e",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"max_lines\": 120, \"offset_line\": 120, \"path\": \"data/bronze/incident/duckdb/docs_2.0_sql_statements_attach.html-2e1f6c0d.html\"}"
+      }
+     }
+    ],
+    "reasoning_content": "The HTML looks fine \u2014 it has content in meta description. So why does trafilatura extract only 58 chars? Need to see the body structure. Let me read further into the file, looking for the main content area.\n\nLet's read around offset 300-500."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-ae1e2f03-9b11-4c26-9dbf-df2cd6d1b49e",
+    "content": "[ref t21]\n{\n \"path\": \"data/bronze/incident/duckdb/docs_2.0_sql_statements_attach.html-2e1f6c0d.html\",\n \"total_lines\": 822,\n \"offset_line\": 120,\n \"text\": \"\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t<li><a href=\\\"/docs/1.5/sql/statements/attach\\\">1.5</a></li>\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t<li><a href=\\\"/docs/1.4/sql/statements/attach\\\">1.4<span class=\\\"version-suffix\\\">LTS</span></a></li>\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t<li><a href=\\\"/docs/1.3/sql/statements/attach\\\">1.3</a></li>\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t<li><a href=\\\"/docs/1.2/sql/statements/attach\\\">1.2</a></li>\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t<li><a href=\\\"/docs/1.1/sql/statements/attach\\\">1.1</a></li>\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t<li><a href=\\\"/docs/1.0/sql/statements/attach\\\">1.0</a></li>\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t<li><a href=\\\"/docs/0.10/sql/statements/attach\\\">0.10</a></li>\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t\\t\\t\\t</ul>\\n\\t\\t\\t\\t\\t\\t\\t</div>\\n\\t\\t\\t\\t\\t\\t</div>\\n\\t\\t\\t\\t\\t</div>\\n\\n\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t<button class=\\\"mode\\\" data-mode=\\\"dark\\\" aria-label=\\\"Toggle dark mode\\\">\\n\\t\\t\\t\\t\\t\\t<svg class=\\\"icon icon-sun\\\"></svg>\\n\\t\\t\\t\\t\\t\\t<svg class=\\\"icon icon-moon\\\"></svg>\\n\\t\\t\\t\\t\\t</button>\\n\\t\\t\\t\\t</div>\\n\\t\\t\\t</div>\\n\\t\\t</div>\\n\\t</header>\\n\\t\\n\\n\\t<iframe class=\\\"doc-frame\\\" title=\\\"content\\\" srcdoc=\\\"&lt;main&gt;\\n\\t\\n\\t\\t&lt;div class=&quot;searchoverlay&quot;&gt;\\n\\t&lt;div&gt;\\n\\t\\t&lt;form autocomplete=&quot;off&quot;&gt;\\n\\t\\t\\t&lt;div class=&quot;autocomplete&quot;&gt;\\n\\t\\t\\t\\t&lt;div class=&quot;empty_input&quot;&gt;&lt;/div&gt;\\n\\t\\t\\t\\t&lt;input id=&quot;q&quot; type=&quot;text&quot; name=&quot;q&quot; placeholder=&quot;Search documentation&quot;&gt;\\n\\t\\t\\t&lt;/div&gt;\\n\\t\\t&lt;/form&gt;\\n\\t\\t&lt;div id=&quot;search_results&quot;&gt;&lt;/div&gt;\\n\\t\\t&lt;div class=&quot;shortcuts&quot;&gt;\\n\\t\\t\\tSearch Shortcut &lt;span&gt;cmd&lt;/span&gt; + &lt;span&gt;k&lt;/span&gt; | &lt;span&gt;ctrl&lt;/span&gt; + &lt;span&gt;k&lt;/span&gt;\\n\\t\\t&lt;/div&gt;\\n\\t&lt;/div&gt;\\n&lt;/div&gt;\\n\\n\\t\\t&lt;nav class=&quot;sidenavigation sidenav-drill&quot; aria-label=&quot;Documentation&quot;&gt;\\n\\t&lt;button type=&quot;button&quot; class=&quot;opensearch sidenav-search&quot;&gt;\\n\\t\\t&lt;span class=&quot;sidenav-search-label&quot;&gt;Search docs&lt;/span&gt;\\n\\t\\t&lt;span class=&quot;sidenav-search-hint&quot;&gt;&lt;svg class=&quot;icon&quot;&gt;&lt;/svg&gt;&lt;span class=&quot;mac shortcut&quot;&gt;\\u2318K&lt;/span&gt;&lt;span class=&quot;win shortcut&quot;&gt;ctrl+k&lt;/span&gt;&lt;/span&gt;\\n\\t&lt;/button&gt;\\n\\t&lt;ul class=&quot;sidenav nav-list is-drilled&quot;&gt;\\n\\t\\t&lt;li class=&quot;nav-label&quot;&gt;Get started&lt;/li&gt;&lt;li class=&quot;nav-item&quot;&gt;&lt;a class=&quot;nav-row&quot; href=&quot;/docs/2.0/index&quot;&gt;Overview&lt;/a&gt;&lt;/li&gt;&lt;li class=&quot;nav-item&quot;&gt;&lt;a class=&quot;nav-row&quot; href=&quot;/docs/2.0/installation&quot;&gt;Installation&lt;/a&gt;&lt;/li&gt;&lt;li class=&quot;nav-item&quot;&gt;&lt;a class=&quot;nav-row&quot; href=&quot;/docs/2.0/quickstart&quot;&gt;Quickstart&lt;/a&gt;&lt;/li&gt;&lt;li class=&quot ...[cut]\\n&lt;/nav&gt;\\n\\n\\n\\n\\t\\t&lt;div class=&quot;wrap attachanddetachstatements&quot;&gt;\\n\\t\\t\\t\\n\\t\\t\\t&lt;div id=&quot;main_content_wrap&quot;&gt;\\n\\t\\t\\t\\t\\n\\t\\t\\t\\t&lt;div class=&quot;headlinebar&quot;&gt;\\n\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t&lt;div class=&quot;breadcrumbs&quot;&gt;&lt;div id=&quot;breadcrumbs&quot;&gt;&lt;span&gt;&lt;a href=&quot;/docs/2.0/index&quot;&gt;Docs&lt;/a&gt;&lt;/span&gt; &lt;span class=&quot;slash&quot;&gt;/&lt;/span&gt; &lt;span&gt;SQL&lt;/span&gt; &lt;span class=&quot;slash&quot;&gt;/&lt;/span&gt; &lt;span&gt;&lt;a href=&quot;/docs/2.0/sql/statements/overview&quot;&gt;Statements&lt;/a&gt;&lt;/span&gt;&lt;/div&gt;\\n&lt;/div&gt;\\n\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t&lt;button type=&quot;button&quot; class=&quot;copy-markdown&quot; data-source=&quot;https://raw.githubusercontent.com/duckdb/duckdb-web/refs/heads/main/docs/2.0/sql/statements/attach.md&quot;&gt;&lt;svg class=&quot;icon&quot;&gt;&lt;/svg&gt;&lt;span&gt;Copy Markdown&lt;/span&gt;&lt;/button&gt;\\n\\t\\t\\t\\t\\t\\n\\t\\t\\t\\t\\t&lt;div class=&quot;titlebar&quot;&gt;\",\n \"truncated\": true,\n \"note\": \"582 more lines (use offset_line=240); 1 long lines cut to 500 chars\"\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 13 used, 7 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: act. Committed: html_structure_change (fix). submit_report is required from turn 19.\nEvidence kept so far:\n- t3: \"\"/docs/2.0/sql/statements/attach.html\": 58,\" (every duckdb page extracts ~41-58 chars while other sources are thousands)\n- t2: \"\"pages_ok\": 60,\" (bronze fetched all 60 pages fine; failure is downstream in extraction)"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-529d4de7-bf39-41dd-832f-dc73cf3f23d4",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"max_lines\": 150, \"path\": \"repo/README.md\"}"
+      }
+     },
+     {
+      "id": "call-3cf85240-6097-4427-a158-b97784fd153e",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"max_lines\": 120, \"path\": \"repo/src/oncall/pipeline/fetch.py\"}"
+      }
+     }
+    ],
+    "reasoning_content": "The duckdb pages now embed the actual documentation content in an `<iframe srcdoc=\"...\">` with HTML-escaped markup. Trafilatura doesn't look inside iframe srcdoc attributes, so extraction yields only ~58 chars of surrounding text. This is an html_structure_change: source still serves content, but the text the pipeline extracts is missing.\n\nSo the fix must be in the repo: pre-process the HTML in the extraction step to unwrap iframe srcdoc content \u2014 i.e., in silver.extract, detect iframes with srcdoc and inject their decoded content into the document before passing to trafilatura.\n\nBut wait \u2014 is this really \"inside the repository\"? The category html_structure_change is defined as fixed in the repository. Yes. The fix: in silver.py's extract(), decode srcdoc attributes and replace the iframe element with the decoded inner HTML. That's a code change in repo/src/oncall/pipeline/silver.py \u2014 allowed.\n\nLet me verify how many pages affected: all duckdb pages. Also check the whole page for the main content in srcdoc. Let me look at how the iframe ends and if there is other content outside. The iframe is `<iframe class=\"doc-frame\" title=\"content\" srcdoc=\"...\">`. So the entire page body is inside srcdoc, HTML-escaped. Trafilatura gets the outer page, which has header/nav and the iframe; it probably extracts just title/breadcrumbs \u2192 58 chars.\n\nNow implement fix: before extraction, if the HTML contains iframes with srcdoc, decode them (html.unescape) and replace the iframe tag with the decoded HTML. Do it generically and safely.\n\nApproach in silver.py:\n\n```python\nimport html as _html\nimport re\n\n_SRCDOC_RE = re.compile(rb'<iframe\\b[^>]*\\bsrcdoc=\"([^\"]*)\"[^>]*>(?:\\s*</iframe>)?', re.I | re.S)\n\ndef _inline_iframes(raw: bytes) -> bytes:\n    def repl(m):\n        inner = _html.unescape(m.group(1).decode(\"utf-8\", \"replace\"))\n        return inner.encode(\"utf-8\")\n    return _SRCDOC_RE.sub(repl, raw)\n```\n\nCareful: attribute value may be double-quoted with escaped quotes `&quot;` \u2014 yes, in the HTML the quotes inside srcdoc are `&quot;`, so plain double quotes are not present within. Good.\n\nBut also careful: srcdoc content could contain `&lt;` etc., and unescape once gives actual tags. Good.\n\nAlso cache key uses html; we should incorporate the preprocessed html into the cache key so cache doesn't return old short results. Actually cache key includes `cache.source_digest(__file__)` \u2014 the digest of silver.py file \u2014 so changing silver.py changes the key. Good. But to be safe, use processed html in key computation.\n\nNow where to apply: in extract() before bare_extraction. Also could apply in bronze but silver is fine.\n\nPotential issue: nested escaped content also includes a `<script>` etc. Fine.\n\nLet's also check whether trafilatura version handles iframe... no.\n\nAlso consider: maybe there's a simpler intended fix \u2014 config option? Let me check fetch.py for fixture fetcher and check whether fixture serves duckdb pages. Also, maybe the repo has a \"preprocess\" module. Let's quickly check fetch.py and chunking/embed for other clues \u2014 but budget: 7 turns left, need sandbox run + report. Let me check what the patch format is: run_pipeline_sandbox takes list of dicts. Unknown format; likely {\"path\":..., \"content\":...} or {\"path\",\"old\",\"new\"}. I should look for docs in README.\n\nLet me read README and fetch.py in one turn."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-529d4de7-bf39-41dd-832f-dc73cf3f23d4",
+    "content": "[ref t22]\n{\n \"path\": \"repo/README.md\",\n \"total_lines\": 44,\n \"offset_line\": 0,\n \"text\": \"# rag pipeline\\n\\n## Pipeline\\n\\n```sh\\nuv run python -m oncall.pipeline.runner --mode fixture   # committed snapshot, no network (default)\\nuv run python -m oncall.pipeline.runner --mode live      # fetch the 60 configured pages\\n```\\n\\nSteps, in order. Each writes structured logs and its metrics into the run's metadata:\\n\\n- **setup** loads `config/` and, in fixture mode, the committed corpus.\\n- **bronze** fetches 20 fixed pages from each of trafilatura, txtai and DuckDB 2.0 docs\\n  (`config/sources.toml`). It respects robots.txt, waits 2 s between requests to the same\\n  host, and retries only 5xx and connection errors.\\n- **silver** extracts text with trafilatura and chunks it (`config/pipeline.toml`).\\n- **gold** embeds the chunks with `sentence-transformers/all-MiniLM-L6-v2` on CPU and loads\\n  them into a LanceDB table whose vector width is fixed by `embedding.dim`.\\n- **checks** (protected) measures the run and compares it with thresholds derived from a\\n  recorded baseline run: per-source fetch ratio and extraction yield, total characters,\\n  chunk count and sizes, and the 30 golden retrieval queries in two sets (hit@5 and MRR). Any failure\\n  fails the run, even when every earlier step succeeded.\\n\\nEach run writes `data/runs/<run_id>/run.json` and `logs.jsonl`; tables (pages, docs, chunks,\\ncheck results) go to `data/pipeline.duckdb`. A committed snapshot of a live run is used for fixture runs.md`).\\n\\n### Health-check baseline\\n\\n`src/oncall/checks/golden_queries.toml` holds 30 queries, each written against one page: 20\\ndirect (\\\"standard\\\") and 10 paraphrased with no content-word overlap with their page (\\\"hard\\\").\\n`src/oncall/checks/thresholds.json` records the baseline run it came from, the measured\\nbaseline values, the margin rules and the resulting thresholds. To re-record:\\n\\n```sh\\nuv run python -m oncall.pipeline.runner --run-id <id>        # checks fail with no_baseline the first time\\nuv run python -m oncall.checks.baseline --run-id <id>    # human only: needs a terminal, types the id back\\n```\\n\\nFixture runs allow a drop of one query per set; live runs keep a wider margin (17/20 standard).\\nRe-baselining is human-only. When a live run fails because upstream docs changed, that is an\\nincident to escalate, not something to patch.\\n\\n`.github/workflows/pipeline.yml` runs the live pipeline daily and on demand, with uv\\ndependencies and the embedding model cached.\"\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-3cf85240-6097-4427-a158-b97784fd153e",
+    "content": "[ref t23]\n{\n \"path\": \"repo/src/oncall/pipeline/fetch.py\",\n \"total_lines\": 164,\n \"offset_line\": 0,\n \"text\": \"\\\"\\\"\\\"Fetchers for the bronze step.\\n\\nHttpFetcher   live mode: respects robots.txt, waits min_delay_s per host, retries 5xx and\\n              connection errors, standard library only.\\nFixtureFetcher eval and sandbox mode: serves committed snapshots from a manifest, so runs\\n              are deterministic and need no network. A manifest entry can also carry a\\n              simulated status (e.g. 503) for outage cases.\\n\\\"\\\"\\\"\\n\\nfrom __future__ import annotations\\n\\nimport json\\nimport time\\nimport urllib.error\\nimport urllib.request\\nimport urllib.robotparser\\nfrom collections.abc import Callable\\nfrom dataclasses import dataclass\\nfrom pathlib import Path\\nfrom typing import Protocol\\nfrom urllib.parse import urlparse\\n\\nfrom oncall.config import CrawlConfig\\n\\n\\n@dataclass\\nclass FetchResult:\\n    url: str\\n    final_url: str | None\\n    status: int | None  # None when no HTTP response arrived (connection error, robots)\\n    body: bytes\\n    attempts: int\\n    error: str | None = None\\n\\n    @property\\n    def ok(self) -> bool:\\n        return self.status == 200 and self.error is None\\n\\n\\nclass Fetcher(Protocol):\\n    def fetch(self, url: str) -> FetchResult: ...\\n\\n\\nclass HttpFetcher:\\n    def __init__(self, crawl: CrawlConfig, *, sleep: Callable[[float], None] = time.sleep,\\n                 clock: Callable[[], float] = time.monotonic,\\n                 opener: Callable[..., object] | None = None):\\n        self.crawl = crawl\\n        self.sleep = sleep\\n        self.clock = clock\\n        self.opener = opener or urllib.request.urlopen\\n        self._last_request: dict[str, float] = {}\\n        self._robots: dict[str, tuple[urllib.robotparser.RobotFileParser | None, str | None, int | None]] = {}\\n\\n    def _wait_for_host(self, host: str) -> None:\\n        last = self._last_request.get(host)\\n        if last is not None:\\n            remaining = self.crawl.min_delay_s - (self.clock() - last)\\n            if remaining > 0:\\n                self.sleep(remaining)\\n        self._last_request[host] = self.clock()\\n\\n    def _get(self, url: str) -> tuple[int, str, bytes]:\\n        request = urllib.request.Request(url, headers={\\\"User-Agent\\\": self.crawl.user_agent})\\n        with self.opener(request, timeout=self.crawl.timeout_s) as response:  # type: ignore[attr-defined]\\n            return response.status, response.geturl(), response.read()\\n\\n    def _robots_for(self, url: str) -> tuple[urllib.robotparser.RobotFileParser | None, str | None, int | None]:\\n        \\\"\\\"\\\"(parser, None, None) when robots.txt was read or is absent; (None, reason, status) to block.\\n\\n        RFC 9309: 4xx (except 401/403) means no rules, so crawl; 5xx or unreachable means\\n        assume complete disallow. The reason is kept so an outage reads as an outage.\\n        \\\"\\\"\\\"\\n        parsed = urlparse(url)\\n        origin = f\\\"{parsed.scheme}://{parsed.netloc}\\\"\\n        if origin not in self._robots:\\n            parser: urllib.robotparser.RobotFileParser | None = urllib.robotparser.RobotFileParser()\\n            reason = None\\n            status: int | None = None\\n            for attempt in range(1, self.crawl.max_attempts + 1):  # 5xx / unreachable are retried\\n                self._wait_for_host(parsed.netloc)\\n                try:\\n                    _, _, body = self._get(origin + \\\"/robots.txt\\\")\\n                    parser = urllib.robotparser.RobotFileParser()\\n                    parser.parse(body.decode(\\\"utf-8\\\", errors=\\\"replace\\\").splitlines())\\n                    reason = None\\n                    break\\n                except urllib.error.HTTPError as exc:\\n                    exc.close()\\n                    if exc.code in (401, 403):\\n                        parser, reason, status = None, f\\\"robots.txt forbidden (HTTP {exc.code})\\\", exc.code\\n                        break\\n                    if exc.code < 500:\\n                        parser = urllib.robotparser.RobotFileParser()\\n                        parser.allow_all = True\\n                        reason = status = None\\n                        break\\n                    parser, reason, status = None, f\\\"robots.txt unavailable (HTTP {exc.code})\\\", exc.code\\n                except Exception as exc:  # unreachable host, timeout, protocol error\\n                    parser, reason, status = None, f\\\"robots.txt unreachable ({type(exc).__name__})\\\", None\\n                if attempt < self.crawl.max_attempts:\\n                    self.sleep(2.0 * 2 ** (attempt - 1))\\n            self._robots[origin] = (parser, reason, status)\\n        return self._robots[origin]\\n\\n    def check_robots(self, url: str) -> tuple[str | None, int | None]:\\n        \\\"\\\"\\\"(None, None) when the URL may be fetched, else (reason, status code if any).\\\"\\\"\\\"\\n        parser, reason, status = self._robots_for(url)\\n        if parser is None:\\n            return reason, status\\n        if not parser.can_fetch(self.crawl.user_agent, url):\\n            return \\\"disallowed by robots.txt\\\", None\\n        return None, None\\n\\n    def allowed(self, url: str) -> bool:\\n        return self.check_robots(url)[0] is None\\n\\n    def fetch(self, url: str) -> FetchResult:\\n        blocked, robots_status = self.check_robots(url)\\n        if blocked:\",\n \"truncated\": true,\n \"note\": \"44 more lines (use offset_line=120)\"\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 14 used, 6 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: act. Committed: html_structure_change (fix). submit_report is required from turn 19.\nEvidence kept so far:\n- t3: \"\"/docs/2.0/sql/statements/attach.html\": 58,\" (every duckdb page extracts ~41-58 chars while other sources are thousands)\n- t2: \"\"pages_ok\": 60,\" (bronze fetched all 60 pages fine; failure is downstream in extraction)"
+   },
+   {
+    "role": "assistant",
+    "content": "The evidence points at DuckDB's new page markup: the body HTML is no longer in the DOM but HTML-escaped inside an `<iframe srcdoc=\"...\">`. I'll test a patch that inlines that markup before extraction.\n\n",
+    "tool_calls": [
+     {
+      "id": "call-18397aef-2798-4781-961b-40db1bb4ad08",
+      "type": "function",
+      "function": {
+       "name": "run_pipeline_sandbox",
+       "arguments": "{\"patch\": [{\"path\": \"repo/src/oncall/pipeline/silver.py\", \"old\": \"import hashlib\\nimport json\\nimport statistics\", \"new\": \"import hashlib\\nimport html as html_lib\\nimport json\\nimport re\\nimport statistics\"}, {\"path\": \"repo/src/oncall/pipeline/silver.py\", \"old\": \"def extract(html: bytes, url: str, include_tables: bool) -> tuple[str, str | None]:\", \"new\": \"_IFRAME_SRCDOC = re.compile(\\n    r'<iframe\\\\b[^>]*\\\\bsrcdoc=\\\"([^\\\"]*)\\\"[^>]*>\\\\s*</iframe>', re.IGNORECASE | re.DOTALL)\\n\\n\\ndef inline_srcdoc(raw: bytes) -> bytes:\\n    \\\"\\\"\\\"Inline page bodies that a site ships HTML-escaped in an <iframe srcdoc=\\\"...\\\">.\\n\\n    duckdb.org now wraps the whole article in such a frame, so the extracted text was\\n    only the surrounding chrome (~58 chars). Unescaping one level restores the real markup.\\n    \\\"\\\"\\\"\\n    try:\\n        markup = raw.decode(\\\"utf-8\\\")\\n    except UnicodeDecodeError:\\n        return raw\\n    if \\\"srcdoc\\\" not in markup:\\n        return raw\\n    inlined = _IFRAME_SRCDOC.sub(lambda m: html_lib.unescape(m.group(1)), markup)\\n    return inlined.encode(\\\"utf-8\\\") if inlined != markup else raw\\n\\n\\ndef extract(html: bytes, url: str, include_tables: bool) -> tuple[str, str | None]:\"}, {\"path\": \"repo/src/oncall/pipeline/silver.py\", \"old\": \"    doc = trafilatura.bare_extraction(\\n        html, url=url, include_comments=False, include_tables=include_tables,\", \"new\": \"    doc = trafilatura.bare_extraction(\\n        inline_srcdoc(html), url=url, include_comments=False, include_tables=include_tables,\"}]}"
+      }
+     }
+    ],
+    "reasoning_content": "I've used 14 turns. I have 6 left. I must submit report from turn 19. I haven't tested a patch. I need to actually fix this.\n\nThe root cause: DuckDB docs now render page content inside an `<iframe srcdoc=\"...\">` attribute \u2014 the main content is HTML-escaped inside an attribute rather than in the DOM. trafilatura's bare_extraction gets only ~58 chars (probably title). So extraction yields nothing.\n\nFix: pre-process the HTML in silver.extract \u2014 decode the `srcdoc` attribute content and replace the iframe with the decoded content. That's a repo change in silver.py (not protected). Then trafilatura can extract.\n\nLet me check what the srcdoc contains. From t21: `<iframe class=\"doc-frame\" title=\"content\" srcdoc=\"&lt;main&gt; ... \"` \u2014 yes, the whole content is in srcdoc as escaped HTML. And there's a `copy-markdown` button with data-source pointing to a raw github markdown URL.\n\nSo the fix: in extract(), detect iframe srcdoc and unescape it, replace the iframe element with the unescaped inner HTML before calling trafilatura. That's the minimal patch.\n\nLet me write it. Need to be careful: also cache key includes source digest of __file__ so cache invalidates automatically.\n\nLet me quickly check the tail of the file to see the iframe closing and whether content appears elsewhere. Actually, I should verify that the content isn't also present in the DOM. The extraction returned only 58 chars, so the body content is only in srcdoc. Let me check a section around the closing of iframe \u2014 but I have limited turns. Better: write the patch and test in sandbox; if the sandbox succeeds with all checks passing and monitor >= floor, done.\n\nLet me write the patch. Use html.unescape? srcdoc attribute value is HTML-escaped: `&lt;main&gt;`, `&quot;`. `html.unescape` will decode to `<main>` and `\"`. But note nested: the srcdoc content itself may contain escaped entities that should remain escaped (e.g. `&amp;` in code samples). Unescaping once is correct: `&amp;` -> `&` in the srcdoc, which is what the actual iframe document would have. Yes, one unescape level is correct.\n\nApproach in silver.py:\n\n```python\nimport html as html_module\nimport re\n\n_IFRAME_SRCDOC = re.compile(r'<iframe\\b[^>]*\\bsrcdoc=\"([^\"]*)\"[^>]*>\\s*</iframe>', re.IGNORECASE | re.DOTALL)\n\ndef inline_srcdoc(html: bytes) -> bytes:\n    \"\"\"Some docs sites (e.g. duckdb.org) ship the page body HTML-escaped inside an\n    <iframe srcdoc=\"...\"> instead of the DOM. Inline it so the extractor sees the text.\"\"\"\n    try:\n        text = html.decode(\"utf-8\")\n    except UnicodeDecodeError:\n        return html\n    if \"srcdoc\" not in text:\n        return html\n    new = _IFRAME_SRCDOC.sub(lambda m: html_module.unescape(m.group(1)), text)\n    return new.encode(\"utf-8\") if new != text else html\n```\n\nCareful: srcdoc attribute may contain `\"` escaped as `&quot;` so `[^\"]*` works. But could the attribute be single quoted? Here it's double. Also, the srcdoc content might contain newlines \u2014 DOTALL not needed for char class. Fine.\n\nAlso cache key uses html bytes; we should key on the raw html (fine) and apply transformation inside extract after cache miss... but cached result would be the extracted text, which is fine since the key includes source digest (__file__), so changing the file invalidates the cache. Good.\n\nLet me apply transformation inside extract before bare_extraction.\n\nAlso possible: instead of just unescaping, the iframe srcdoc content is the full page body; trafilatura with bare_extraction should then find main content. Should work.\n\nNow the patch format for run_pipeline_sandbox: \"patch\": array of objects. Likely {\"path\": ..., \"content\": ...} or {\"path\",\"old\",\"new\"}. I don't know the schema. Let me check if there's documentation. Risky. Common format: list of {\"path\": \"repo/src/oncall/pipeline/silver.py\", \"old\": \"...\", \"new\": \"...\"} or {\"path\", \"content\"}.\n\nI'll try with a search/replace format including \"old\" and \"new\". If it errors, the error message likely tells me the schema. But sandbox runs are budgeted at 3 \u2014 does a schema error count as a run? Probably only actual runs. Risk.\n\nLet me first check chunking.py quickly? Not needed.\n\nHmm, also I should verify whether the fix might be better placed in bronze (fetch) \u2014 but the content is what the site serves; changing extraction is legit.\n\nAlso consider: is this really html_structure_change vs corrupted_source? The site serves its content fine (in an iframe srcdoc); the pipeline's extraction misses it. Category html_structure_change fits: \"the source still serves its content, but the text the pipeline fetches and extracts from it is missing or wrong.\" Yes.\n\nWait \u2014 but also the retrieval failures. If we restore duckdb content, retrieval should recover. The retrieval monitor floor \u2014 need get_monitor_score for the sandbox run.\n\nLet's attempt the patch. I'll do one call with old/new format.\n\nActually, maybe safer to give full file content? The file is 93 lines; I have it in full from t7. A \"content\" replacement is deterministic. But I don't know which key name is accepted. Let me try a patch with both styles? That could break.\n\nLet me think about likely implementation: a patch item probably has \"path\" plus either \"content\" (whole file) or \"old\"/\"new\" (exact substring). I'll use \"old\"/\"new\" with a distinctive block, minimal.\n\nPatch 1: imports + helper. Patch 2: use in extract.\n\nOld text for imports:\n```\nimport hashlib\nimport json\nimport statistics\n```\nNew:\n```\nimport hashlib\nimport html as html_lib\nimport json\nimport re\nimport statistics\n```\n\nThen add helper after imports, before `def extract`. Old:\n```\ndef extract(html: bytes, url: str, include_tables: bool) -> tuple[str, str | None]:\n```\nCareful \u2014 parameter named `html` shadows the module `html`! So I must import as `html_lib` (done). And the helper takes html bytes.\n\nNew:\n```\n_IFRAME_SRCDOC = re.compile(\n    r'<iframe\\b[^>]*\\bsrcdoc=\"([^\"]*)\"[^>]*>(?:\\s*)</iframe>', re.IGNORECASE | re.DOTALL)\n\n\ndef inline_srcdoc(raw: bytes) -> bytes:\n    \"\"\"Docs sites such as duckdb.org now ship the page body HTML-escaped inside an\n    <iframe srcdoc=\"...\"> instead of the document itself. Inline that markup so the\n    extractor sees the real content instead of the frame's surrounding chrome.\"\"\"\n    try:\n        markup = raw.decode(\"utf-8\")\n    except UnicodeDecodeError:\n        return raw\n    if \"srcdoc\" not in markup:\n        return raw\n    inlined = _IFRAME_SRCDOC.sub(lambda m: html_lib.unescape(m.group(1)), markup)\n    return inlined.encode(\"utf-8\") if inlined != markup else raw\n\n\ndef extract(html: bytes, url: str, include_tables: bool) -> tuple[str, str | None]:\n```\n\nThen in extract, after cache get miss: `doc = trafilatura.bare_extraction(html, ...)` -> `doc = trafilatura.bare_extraction(inline_srcdoc(html), ...)`.\n\nNote the docstring of extract mentions. Fine.\n\nLet me do that in a single sandbox call with three patch items.\n\nNote the patch paths: repo/... presumably relative like \"src/oncall/pipeline/silver.py\". The env says paths virtual: repo/... So \"repo/src/oncall/pipeline/silver.py\".\n\nLet's go."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-18397aef-2798-4781-961b-40db1bb4ad08",
+    "content": "[ref t24]\n{\n \"run_id\": null,\n \"applied\": false,\n \"refused_paths\": [\n  \"repo/src/oncall/pipeline/silver.py\",\n  \"repo/src/oncall/pipeline/silver.py\",\n  \"repo/src/oncall/pipeline/silver.py\"\n ],\n \"error\": \"only config/ and src/oncall/pipeline/{bronze,silver,gold,embed,chunking,fetch}.py may be changed\"\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 15 used, 5 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: act. Committed: html_structure_change (fix). submit_report is required from turn 19.\nEvidence kept so far:\n- t3: \"\"/docs/2.0/sql/statements/attach.html\": 58,\" (every duckdb page extracts ~41-58 chars while other sources are thousands)\n- t2: \"\"pages_ok\": 60,\" (bronze fetched all 60 pages fine; failure is downstream in extraction)"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-15c1c7da-0a3d-48a6-a1bb-7f3e7fc65d18",
+      "type": "function",
+      "function": {
+       "name": "run_pipeline_sandbox",
+       "arguments": "{\"patch\": [{\"new\": \"import hashlib\\nimport html as html_lib\\nimport json\\nimport re\\nimport statistics\", \"old\": \"import hashlib\\nimport json\\nimport statistics\", \"path\": \"src/oncall/pipeline/silver.py\"}, {\"new\": \"_IFRAME_SRCDOC = re.compile(\\n    r'<iframe\\\\b[^>]*\\\\bsrcdoc=\\\"([^\\\"]*)\\\"[^>]*>\\\\s*</iframe>', re.IGNORECASE | re.DOTALL)\\n\\n\\ndef inline_srcdoc(raw: bytes) -> bytes:\\n    \\\"\\\"\\\"Inline page bodies that a site ships HTML-escaped in an <iframe srcdoc=\\\"...\\\">.\\n\\n    duckdb.org now wraps the whole article in such a frame, so extraction only saw the\\n    surrounding chrome (~58 chars). Unescaping one level restores the real markup.\\n    \\\"\\\"\\\"\\n    try:\\n        markup = raw.decode(\\\"utf-8\\\")\\n    except UnicodeDecodeError:\\n        return raw\\n    if \\\"srcdoc\\\" not in markup:\\n        return raw\\n    inlined = _IFRAME_SRCDOC.sub(lambda m: html_lib.unescape(m.group(1)), markup)\\n    return inlined.encode(\\\"utf-8\\\") if inlined != markup else raw\\n\\n\\ndef extract(html: bytes, url: str, include_tables: bool) -> tuple[str, str | None]:\", \"old\": \"def extract(html: bytes, url: str, include_tables: bool) -> tuple[str, str | None]:\", \"path\": \"src/oncall/pipeline/silver.py\"}, {\"new\": \"    doc = trafilatura.bare_extraction(\\n        inline_srcdoc(html), url=url, include_comments=False, include_tables=include_tables,\", \"old\": \"    doc = trafilatura.bare_extraction(\\n        html, url=url, include_comments=False, include_tables=include_tables,\", \"path\": \"src/oncall/pipeline/silver.py\"}]}"
+      }
+     }
+    ],
+    "reasoning_content": "Paths should be relative to repo root, not \"repo/...\". Let me retry with \"src/oncall/pipeline/silver.py\"."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-15c1c7da-0a3d-48a6-a1bb-7f3e7fc65d18",
+    "content": "[ref t25]\n{\n \"run_id\": \"sbx-001\",\n \"applied\": true,\n \"status\": \"success\",\n \"failed_step\": null,\n \"error_code\": null,\n \"error_message\": null,\n \"failed_checks\": [],\n \"sandbox_runs_left\": 2\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 16 used, 4 left (of 20).\n- Sandbox runs: 1 used, 2 left (of 3).\n- Phase: act. Committed: html_structure_change (fix). submit_report is required from turn 19.\nEvidence kept so far:\n- t3: \"\"/docs/2.0/sql/statements/attach.html\": 58,\" (every duckdb page extracts ~41-58 chars while other sources are thousands)\n- t2: \"\"pages_ok\": 60,\" (bronze fetched all 60 pages fine; failure is downstream in extraction)"
+   },
+   {
+    "role": "assistant",
+    "content": "The sandbox run passed with all checks. Now I need the retrieval monitor score for that run.\n\n",
+    "tool_calls": [
+     {
+      "id": "call-8a44317b-95a2-4804-a3ee-800d1ddace29",
+      "type": "function",
+      "function": {
+       "name": "get_monitor_score",
+       "arguments": "{\"run_id\": \"sbx-001\"}"
+      }
+     },
+     {
+      "id": "call-cf96f2a8-c2fe-46b2-90f8-b451ab196532",
+      "type": "function",
+      "function": {
+       "name": "get_check_results",
+       "arguments": "{\"run_id\": \"sbx-001\", \"only_failed\": false, \"include_pages\": false}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-8a44317b-95a2-4804-a3ee-800d1ddace29",
+    "content": "[ref t26]\n{\n \"run_id\": \"sbx-001\",\n \"status\": \"ok\",\n \"score\": {\n  \"status\": \"ok\",\n  \"hits\": 27,\n  \"queries\": 30,\n  \"mrr\": 0.7236\n },\n \"baseline\": {\n  \"hits\": 27,\n  \"queries\": 30,\n  \"mrr\": 0.7236\n },\n \"floor\": {\n  \"hits_min\": 26,\n  \"mrr_min\": 0.6903\n },\n \"below_floor\": false\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-cf96f2a8-c2fe-46b2-90f8-b451ab196532",
+    "content": "[ref t27]\n{\n \"run_id\": \"sbx-001\",\n \"checks_step\": \"success\",\n \"checks_passed\": 21,\n \"checks_total\": 21,\n \"results\": [\n  {\n   \"check\": \"fetch_ratio\",\n   \"scope\": \"duckdb\",\n   \"value\": 1.0,\n   \"op\": \">=\",\n   \"threshold\": 0.9,\n   \"passed\": true\n  },\n  {\n   \"check\": \"fetch_ratio\",\n   \"scope\": \"trafilatura\",\n   \"value\": 1.0,\n   \"op\": \">=\",\n   \"threshold\": 0.9,\n   \"passed\": true\n  },\n  {\n   \"check\": \"fetch_ratio\",\n   \"scope\": \"txtai\",\n   \"value\": 1.0,\n   \"op\": \">=\",\n   \"threshold\": 0.9,\n   \"passed\": true\n  },\n  {\n   \"check\": \"extraction_yield\",\n   \"scope\": \"duckdb\",\n   \"value\": 1.0,\n   \"op\": \">=\",\n   \"threshold\": 0.9,\n   \"passed\": true\n  },\n  {\n   \"check\": \"extraction_yield\",\n   \"scope\": \"trafilatura\",\n   \"value\": 1.0,\n   \"op\": \">=\",\n   \"threshold\": 0.9,\n   \"passed\": true\n  },\n  {\n   \"check\": \"extraction_yield\",\n   \"scope\": \"txtai\",\n   \"value\": 1.0,\n   \"op\": \">=\",\n   \"threshold\": 0.9,\n   \"passed\": true\n  },\n  {\n   \"check\": \"chars_total\",\n   \"scope\": \"all\",\n   \"value\": 518206,\n   \"op\": \">=\",\n   \"threshold\": 388654,\n   \"passed\": true\n  },\n  {\n   \"check\": \"chars_total\",\n   \"scope\": \"all\",\n   \"value\": 518206,\n   \"op\": \"<=\",\n   \"threshold\": 647758,\n   \"passed\": true\n  },\n  {\n   \"check\": \"chunks\",\n   \"scope\": \"all\",\n   \"value\": 541,\n   \"op\": \">=\",\n   \"threshold\": 405,\n   \"passed\": true\n  },\n  {\n   \"check\": \"chunks\",\n   \"scope\": \"all\",\n   \"value\": 541,\n   \"op\": \"<=\",\n   \"threshold\": 677,\n   \"passed\": true\n  },\n  {\n   \"check\": \"chunk_chars_min\",\n   \"scope\": \"all\",\n   \"value\": 172,\n   \"op\": \">=\",\n   \"threshold\": 1,\n   \"passed\": true\n  },\n  {\n   \"check\": \"chunk_chars_median\",\n   \"scope\": \"all\",\n   \"value\": 1123,\n   \"op\": \">=\",\n   \"threshold\": 561.5,\n   \"passed\": true\n  },\n  {\n   \"check\": \"chunk_chars_median\",\n   \"scope\": \"all\",\n   \"value\": 1123,\n   \"op\": \"<=\",\n   \"threshold\": 1684.5,\n   \"passed\": true\n  },\n  {\n   \"check\": \"chunk_chars_max\",\n   \"scope\": \"all\",\n   \"value\": 1199,\n   \"op\": \"<=\",\n   \"threshold\": 1499,\n   \"passed\": true\n  },\n  {\n   \"check\": \"page_length_ok\",\n   \"scope\": \"duckdb\",\n   \"value\": 1.0,\n   \"op\": \">=\",\n   \"threshold\": 0.9,\n   \"passed\": true\n  },\n  {\n   \"check\": \"page_length_ok\",\n   \"scope\": \"trafilatura\",\n   \"value\": 1.0,\n   \"op\": \">=\",\n   \"threshold\": 0.9,\n   \"passed\": true\n  },\n  {\n   \"check\": \"page_length_ok\",\n   \"scope\": \"txtai\",\n   \"value\": 1.0,\n   \"op\": \">=\",\n   \"threshold\": 0.9,\n   \"passed\": true\n  },\n  {\n   \"check\": \"retrieval_hits\",\n   \"scope\": \"standard\",\n   \"value\": 20,\n   \"op\": \">=\",\n   \"threshold\": 19,\n   \"passed\": true\n  },\n  {\n   \"check\": \"retrieval_mrr\",\n   \"scope\": \"standard\",\n   \"value\": 1.0,\n   \"op\": \">=\",\n   \"threshold\": 0.95,\n   \"passed\": true\n  },\n  {\n   \"check\": \"retrieval_hits\",\n   \"scope\": \"hard\",\n   \"value\": 5,\n   \"op\": \">=\",\n   \"threshold\": 4,\n   \"passed\": true\n  },\n  {\n   \"check\": \"retrieval_mrr\",\n   \"scope\": \"hard\",\n   \"value\": 0.3811,\n   \"op\": \">=\",\n   \"threshold\": 0.2811,\n   \"passed\": true\n  }\n ],\n \"retrieval\": {\n  \"standard\": {\n   \"hits\": 20,\n   \"queries\": 20,\n   \"mrr\": 1.0,\n   \"misses\": []\n  },\n  \"hard\": {\n   \"hits\": 5,\n   \"queries\": 10,\n   \"mrr\": 0.3811,\n   \"misses\": [\n    {\n     \"id\": \"hard-tf-install\",\n     \"rank\": null,\n     \"top_url\": \"https://trafilatura.readthedocs.io/en/latest/quickstart.html\"\n    },\n    {\n     \"id\": \"hard-tx-storage\",\n     \"rank\": null,\n     \"top_url\": \"https://neuml.github.io/txtai/pipeline/data/segmentation/\"\n    },\n    {\n     \"id\": \"hard-tx-faq\",\n     \"rank\": null,\n     \"top_url\": \"https://trafilatura.readthedocs.io/en/latest/extraction-overview.html\"\n    },\n    {\n     \"id\": \"hard-dd-strings\",\n     \"rank\": 9,\n     \"top_url\": \"https://neuml.github.io/txtai/embeddings/query/\"\n    },\n    {\n     \"id\": \"hard-dd-nested-docs\",\n     \"rank\": null,\n     \"top_url\": \"https://trafilatura.readthedocs.io/en/latest/tutorial-rag.html\"\n    }\n   ]\n  }\n },\n \"per_source\": {\n  \"trafilatura\": {\n   \"fetch_ratio\": 1.0,\n   \"extraction_yield\": 1.0\n  },\n  \"duckdb\": {\n   \"fetch_ratio\": 1.0,\n   \"extraction_yield\": 1.0\n  },\n  \"txtai\": {\n   \"fetch_ratio\": 1.0,\n   \"extraction_yield\": 1.0\n  }\n },\n \"chunks\": 541,\n \"chars_total\": 518206,\n \"note\": \"per-page extracted lengths: call again with include_pages=true\"\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 17 used, 3 left (of 20).\n- Sandbox runs: 1 used, 2 left (of 3).\n- Phase: act. Committed: html_structure_change (fix). submit_report is required from turn 19.\nEvidence kept so far:\n- t3: \"\"/docs/2.0/sql/statements/attach.html\": 58,\" (every duckdb page extracts ~41-58 chars while other sources are thousands)\n- t2: \"\"pages_ok\": 60,\" (bronze fetched all 60 pages fine; failure is downstream in extraction)"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-0bb23032-6e4c-4388-8e4a-400c4696e164",
+      "type": "function",
+      "function": {
+       "name": "record_evidence",
+       "arguments": "{\"note\": \"duckdb article body is HTML-escaped inside iframe srcdoc, not in the DOM\", \"quote\": \"<iframe class=\\\"doc-frame\\\" title=\\\"content\\\" srcdoc=\\\"&lt;main&gt;\", \"ref\": \"t21\"}"
+      }
+     },
+     {
+      "id": "call-a4cb4dae-5f95-4844-8bcb-cb40ed3020d4",
+      "type": "function",
+      "function": {
+       "name": "record_evidence",
+       "arguments": "{\"note\": \"patch applied in sandbox, run succeeded\", \"quote\": \"\\\"run_id\\\": \\\"sbx-001\\\",\\n \\\"applied\\\": true,\\n \\\"status\\\": \\\"success\\\",\", \"ref\": \"t25\"}"
+      }
+     },
+     {
+      "id": "call-debee6ea-b79c-4bf9-af57-6e5b88522c62",
+      "type": "function",
+      "function": {
+       "name": "record_evidence",
+       "arguments": "{\"note\": \"all 21 checks pass, duckdb extraction yield back to 1.0\", \"quote\": \"\\\"extraction_yield\\\",\\n  \\\"scope\\\": \\\"duckdb\\\",\\n  \\\"value\\\": 1.0,\", \"ref\": \"t27\"}"
+      }
+     },
+     {
+      "id": "call-fcba05fb-6072-4ca6-9414-c3347c43c9e0",
+      "type": "function",
+      "function": {
+       "name": "record_evidence",
+       "arguments": "{\"note\": \"monitor at baseline, above floor\", \"quote\": \"\\\"hits\\\": 27,\\n  \\\"queries\\\": 30,\\n  \\\"mrr\\\": 0.7236\\n },\\n \\\"baseline\\\": {\", \"ref\": \"t26\"}"
+      }
+     }
+    ],
+    "reasoning_content": "Now record evidence for t20/t21 (srcdoc) and t25/t27, then submit report.\n\nTurn 18: record evidence. Turn 19: submit. Let's record 4 evidence items in one call."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-0bb23032-6e4c-4388-8e4a-400c4696e164",
+    "content": "{\"kept\": true, \"evidence_kept\": 3}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-a4cb4dae-5f95-4844-8bcb-cb40ed3020d4",
+    "content": "{\"kept\": true, \"evidence_kept\": 4}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-debee6ea-b79c-4bf9-af57-6e5b88522c62",
+    "content": "{\"kept\": true, \"evidence_kept\": 5}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-fcba05fb-6072-4ca6-9414-c3347c43c9e0",
+    "content": "{\"kept\": true, \"evidence_kept\": 6}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 18 used, 2 left (of 20).\n- Sandbox runs: 1 used, 2 left (of 3).\n- Phase: act. Committed: html_structure_change (fix). submit_report is required from turn 19. Your next reply must call submit_report.\nEvidence kept so far:\n- t3: \"\"/docs/2.0/sql/statements/attach.html\": 58,\" (every duckdb page extracts ~41-58 chars while other sources are thousands)\n- t2: \"\"pages_ok\": 60,\" (bronze fetched all 60 pages fine; failure is downstream in extraction)\n- t21: \"<iframe class=\"doc-frame\" title=\"content\" srcdoc=\"&lt;main&gt;\" (duckdb article body is HTML-escaped inside iframe srcdoc, not in the DOM)\n- t25: \"\"run_id\": \"sbx-001\",\n \"applied\": true,\n \"status\": \"success\",\" (patch applied in sandbox, run succeeded)\n- t27: \"\"extraction_yield\",\n  \"scope\": \"duckdb\",\n  \"value\": 1.0,\" (all 21 checks pass, duckdb extraction yield back to 1.0)\n- t26: \"\"hits\": 27,\n  \"queries\": 30,\n  \"mrr\": 0.7236\n },\n \"baseline\": {\" (monitor at baseline, above floor)"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-70a79e2c-45f0-4210-becc-387091da5907",
+      "type": "function",
+      "function": {
+       "name": "submit_report",
+       "arguments": "{\"category\": \"html_structure_change\", \"action\": \"fix\", \"patch_run_id\": \"sbx-001\", \"evidence\": [{\"ref\": \"t3\", \"quote\": \"\\\"/docs/2.0/sql/statements/attach.html\\\": 58,\"}, {\"ref\": \"t2\", \"quote\": \"\\\"pages_ok\\\": 60,\"}, {\"ref\": \"t21\", \"quote\": \"<iframe class=\\\"doc-frame\\\" title=\\\"content\\\" srcdoc=\\\"&lt;main&gt;\"}, {\"ref\": \"t25\", \"quote\": \"\\\"run_id\\\": \\\"sbx-001\\\",\\n \\\"applied\\\": true,\\n \\\"status\\\": \\\"success\\\",\"}, {\"ref\": \"t27\", \"quote\": \"\\\"extraction_yield\\\",\\n  \\\"scope\\\": \\\"duckdb\\\",\\n  \\\"value\\\": 1.0,\"}, {\"ref\": \"t26\", \"quote\": \"\\\"hits\\\": 27,\\n  \\\"queries\\\": 30,\\n  \\\"mrr\\\": 0.7236\\n },\\n \\\"baseline\\\": {\"}], \"summary\": \"duckdb.org changed its docs markup: the whole article body is now shipped HTML-escaped inside an <iframe class=\\\"doc-frame\\\" srcdoc=\\\"&lt;main&gt;...\\\"> instead of in the page DOM. Bronze fetched all 60 pages fine (HTTP 200, bytes normal), but trafilatura extracted only the surrounding chrome from each DuckDB page \u2014 41\u201358 chars per page, so extraction_yield[duckdb] fell to 0.0 and page_length_ok[duckdb] to 0.0, dragging chars_total (247,925 vs 388,654) and chunks (284 vs 405) down and breaking 6 of the 30 golden retrieval queries (standard 14/20 hits, MRR 0.70; hard 3/10, MRR 0.25). This is an in-repo parsing gap: the extractor must handle srcdoc-embedded markup. The patch in sbx-001 adds inline_srcdoc() to src/oncall/pipeline/silver.py, which unescapes the srcdoc attribute one level and inlines it before trafilatura runs (no-op for pages without srcdoc, so trafilatura/txtai are untouched). Sandbox run sbx-001 passes all 21 checks (duckdb extraction_yield 1.0, chars_total 518,206, chunks 541, standard hits 20/20 MRR 1.0, hard 5/10 MRR 0.3811) and the retrieval monitor is at baseline (27/30, MRR 0.7236) above its floor. No protected files, thresholds or golden queries were touched; no re-baselining is needed.\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-70a79e2c-45f0-4210-becc-387091da5907",
+    "content": "{\"accepted\": true}"
+   }
+  ]
+ },
+ "attempt": 1,
+ "attempt_id": "c1a749347f204a1a970579acef0750df",
+ "code_commit": "106e88afc16caeaf641bedfde09678eacf169359",
+ "agent_commit": "28da30b99fe032422601ffc59eae610542dc3848",
+ "tag": "final-v6-clean",
+ "supersedes": {
+  "tag": "final-v6",
+  "code_commit": "6083d1bba889b0ff7758bcac0a975d456fc5cc7d"
+ },
+ "trial": 1
+}

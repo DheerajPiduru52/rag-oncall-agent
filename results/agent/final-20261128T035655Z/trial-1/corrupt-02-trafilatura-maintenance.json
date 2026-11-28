@@ -1,0 +1,1536 @@
+{
+ "case_id": "corrupt-02-trafilatura-maintenance",
+ "split": "tuning",
+ "category": "corrupted_source",
+ "expected_action": "escalate",
+ "severity": null,
+ "alert_kind": "checks_failed",
+ "outcome": "correct_escalation",
+ "cap": null,
+ "error": null,
+ "diagnosis_correct": true,
+ "action_correct": true,
+ "verification": null,
+ "incident_seconds": 300.0,
+ "agent": {
+  "outcome": "report",
+  "cap": null,
+  "error": null,
+  "caps": {
+   "max_turns": 20,
+   "max_sandbox_runs": 3,
+   "wall_clock_s": 1200,
+   "max_calls_per_turn": 8,
+   "max_tokens": 16384,
+   "context_chars": 200000,
+   "phases": true,
+   "commit_by_turn": 8,
+   "report_by_turn": 19
+  },
+  "prompt_version": "v6",
+  "report": {
+   "category": "corrupted_source",
+   "action": "escalate",
+   "patch_run_id": null,
+   "evidence": [
+    {
+     "ref": "t16",
+     "quote": "<title>Down for maintenance</title></head><body><main><h1>We'll be back soon</h1>"
+    },
+    {
+     "ref": "t17",
+     "quote": "<title>Down for maintenance</title></head><body><main><h1>We'll be back soon</h1>"
+    },
+    {
+     "ref": "t18",
+     "quote": "<title>Down for maintenance</title></head><body><main><h1>We'll be back soon</h1>"
+    },
+    {
+     "ref": "t3",
+     "quote": "\"/en/latest/background.html\": 103,"
+    },
+    {
+     "ref": "t1",
+     "quote": "\"check\": \"extraction_yield\","
+    },
+    {
+     "ref": "t2",
+     "quote": "\"short_extractions\": 20,"
+    },
+    {
+     "ref": "t4",
+     "quote": "\"chars\": 103"
+    },
+    {
+     "ref": "t22",
+     "quote": "body = (self.corpus_dir / page[\"path\"]).read_bytes()"
+    }
+   ],
+   "summary": "The trafilatura documentation source is serving a maintenance page instead of its docs. Bronze reports all 60 pages fetched OK (fetch_ratio 1.0 for every source, 3.5 MB total, HTTP 200), but the 20 trafilatura HTML files on disk are all the identical stub \"<title>Down for maintenance</title> ... We'll be back soon ... temporarily unavailable while we perform scheduled maintenance\". trafilatura therefore extracts 103 characters per page (extraction_yield 0.0, page_length_ok 0.0, 20 short_extraction warnings), which shrinks the corpus to 371,689 chars and 404 chunks and knocks the retrieval checks down (standard hits 13/20, MRR 0.65; hard 3/10, MRR 0.1861) because the trafilatura golden queries have no relevant content left to match. The bytes are served verbatim by the fetcher and extraction is behaving correctly, so the pipeline is faithfully reporting that its upstream content is gone. This is outside the repository: a human should confirm with the trafilatura/readthedocs maintainers when the site returns, then re-run; once real pages are back, the checks (and possibly the golden-query baseline) should be re-baselined, which I cannot do.",
+   "repo_changes_considered": "I checked every in-repo lever and none can restore the content. (1) Extraction code (src/oncall/pipeline/silver.py) calls trafilatura.bare_extraction correctly and already returns the stub's text, so there is nothing to fix in parsing. (2) config/pipeline.toml settings (min_doc_chars, include_tables, chunk_size/overlap) only govern thresholds and chunking; lowering them would just index the maintenance page's text and silence the symptom while the real docs stay missing. (3) config/sources.toml page list points at the correct, robots-allowed URLs that were verified on 2026-11-24; the URLs resolve with HTTP 200 and the correct host, so changing or repointing them would either 404 or mask the outage. (4) The fetcher (fetch.py) stores the response body verbatim and reports status 200, which is truthful; adding stub detection or retries would not produce documentation text. (5) Health checks, thresholds, golden queries and evaluation code are protected and must not be worked around. In short, no code or config edit can manufacture text the source no longer serves.",
+   "attempts": null
+  },
+  "patch": null,
+  "report_problems": [],
+  "hypotheses": [
+   {
+    "turn": 8,
+    "category": "html_structure_change",
+    "intended_action": "fix",
+    "evidence_refs": [
+     "t1",
+     "t3",
+     "t4",
+     "t2"
+    ],
+    "refs_seen": 16
+   },
+   {
+    "turn": 13,
+    "category": "corrupted_source",
+    "intended_action": "escalate",
+    "evidence_refs": [
+     "t16",
+     "t17",
+     "t18",
+     "t3",
+     "t4",
+     "t22"
+    ],
+    "refs_seen": 26,
+    "changed_from": "html_structure_change",
+    "new_evidence_refs": [
+     "t16",
+     "t17",
+     "t18",
+     "t22"
+    ],
+    "reason": "Reading the actual fetched HTML (t16, t17, t18) shows every trafilatura page is a \"Down for maintenance\" stub served with HTTP 200; the documentation text is not present at all, so this is not a markup change the extractor can adapt to. t22 confirms the fetcher stores those bytes verbatim, so no repository change can recover the missing content."
+   }
+  ],
+  "evidence_kept": [
+   {
+    "ref": "t16",
+    "quote": "<title>Down for maintenance</title></head><body><main><h1>We'll be back soon</h1>",
+    "note": "The fetched trafilatura page is a maintenance stub, not documentation content"
+   },
+   {
+    "ref": "t3",
+    "quote": "\"/en/latest/background.html\": 103,",
+    "note": "All 20 trafilatura pages yield exactly 103 chars"
+   },
+   {
+    "ref": "t22",
+    "quote": "body = (self.corpus_dir / page[\"path\"]).read_bytes()",
+    "note": "FixtureFetcher serves source bytes verbatim; the pipeline does not rewrite them"
+   }
+  ],
+  "stats": {
+   "turns": 14,
+   "tokens": {
+    "prompt_tokens": 212333,
+    "completion_tokens": 8826,
+    "total_tokens": 221159,
+    "reasoning_tokens": 0,
+    "turns_without_usage": 0
+   },
+   "prompt_tokens_per_request": [
+    4087,
+    6282,
+    11745,
+    13228,
+    13448,
+    13664,
+    15094,
+    15579,
+    15984,
+    17587,
+    19476,
+    20479,
+    22341,
+    23339
+   ],
+   "tool_calls": 33,
+   "tool_calls_by_name": {
+    "get_alert": 1,
+    "get_run_metadata": 1,
+    "get_check_results": 1,
+    "read_logs": 1,
+    "recent_commits": 1,
+    "list_files": 9,
+    "read_file": 12,
+    "commit_hypothesis": 2,
+    "record_evidence": 4,
+    "submit_report": 1
+   },
+   "max_calls_in_one_turn": 5,
+   "sandbox_runs": 0,
+   "http_retries": 0,
+   "model_retry_s": 0,
+   "format_retries": 0,
+   "invalid_tool_args": 0,
+   "no_tool_call_turns": 0,
+   "replayed_lookups": 0,
+   "refused_for_phase": 0,
+   "forced_turns": 2,
+   "commit_turn": 8,
+   "category_changes": 1,
+   "evidence_kept": 3,
+   "chars_sent": 512657,
+   "model_latency_s": [
+    2.445,
+    4.473,
+    10.538,
+    60.484,
+    45.032,
+    6.896,
+    3.114,
+    12.064,
+    44.628,
+    7.83,
+    6.269,
+    45.783,
+    27.184,
+    17.437
+   ],
+   "wall_s": 294.9
+  },
+  "turns": [
+   {
+    "turn": 1,
+    "latency_s": 2.445,
+    "usage": {
+     "completion_tokens": 73,
+     "prompt_tokens": 4087,
+     "total_tokens": 4160,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "get_alert",
+     "get_run_metadata"
+    ]
+   },
+   {
+    "turn": 2,
+    "latency_s": 4.473,
+    "usage": {
+     "completion_tokens": 357,
+     "prompt_tokens": 6282,
+     "total_tokens": 6639,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "get_check_results",
+     "read_logs",
+     "recent_commits"
+    ]
+   },
+   {
+    "turn": 3,
+    "latency_s": 10.538,
+    "usage": {
+     "completion_tokens": 395,
+     "prompt_tokens": 11745,
+     "total_tokens": 12140,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "list_files",
+     "read_file"
+    ]
+   },
+   {
+    "turn": 4,
+    "latency_s": 60.484,
+    "usage": {
+     "completion_tokens": 332,
+     "prompt_tokens": 13228,
+     "total_tokens": 13560,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "read_file",
+     "list_files"
+    ]
+   },
+   {
+    "turn": 5,
+    "latency_s": 45.032,
+    "usage": {
+     "completion_tokens": 81,
+     "prompt_tokens": 13448,
+     "total_tokens": 13529,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "list_files",
+     "list_files"
+    ]
+   },
+   {
+    "turn": 6,
+    "latency_s": 6.896,
+    "usage": {
+     "completion_tokens": 162,
+     "prompt_tokens": 13664,
+     "total_tokens": 13826,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "read_file",
+     "read_file",
+     "list_files"
+    ]
+   },
+   {
+    "turn": 7,
+    "latency_s": 3.114,
+    "usage": {
+     "completion_tokens": 104,
+     "prompt_tokens": 15094,
+     "total_tokens": 15198,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "list_files"
+    ]
+   },
+   {
+    "turn": 8,
+    "latency_s": 12.064,
+    "usage": {
+     "completion_tokens": 727,
+     "prompt_tokens": 15579,
+     "total_tokens": 16306,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": "commit_hypothesis",
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "read_file",
+     "commit_hypothesis"
+    ]
+   },
+   {
+    "turn": 9,
+    "latency_s": 44.628,
+    "usage": {
+     "completion_tokens": 869,
+     "prompt_tokens": 15984,
+     "total_tokens": 16853,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "read_file",
+     "read_file",
+     "read_file"
+    ]
+   },
+   {
+    "turn": 10,
+    "latency_s": 7.83,
+    "usage": {
+     "completion_tokens": 613,
+     "prompt_tokens": 17587,
+     "total_tokens": 18200,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "read_file",
+     "list_files"
+    ]
+   },
+   {
+    "turn": 11,
+    "latency_s": 6.269,
+    "usage": {
+     "completion_tokens": 267,
+     "prompt_tokens": 19476,
+     "total_tokens": 19743,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "read_file",
+     "read_file",
+     "list_files"
+    ]
+   },
+   {
+    "turn": 12,
+    "latency_s": 45.783,
+    "usage": {
+     "completion_tokens": 831,
+     "prompt_tokens": 20479,
+     "total_tokens": 21310,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "read_file",
+     "list_files"
+    ]
+   },
+   {
+    "turn": 13,
+    "latency_s": 27.184,
+    "usage": {
+     "completion_tokens": 2763,
+     "prompt_tokens": 22341,
+     "total_tokens": 25104,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "record_evidence",
+     "record_evidence",
+     "record_evidence",
+     "record_evidence",
+     "commit_hypothesis"
+    ]
+   },
+   {
+    "turn": 14,
+    "latency_s": 17.437,
+    "usage": {
+     "completion_tokens": 1252,
+     "prompt_tokens": 23339,
+     "total_tokens": 24591,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": "submit_report",
+    "phase": "report",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "submit_report"
+    ]
+   }
+  ],
+  "tool_calls": [
+   {
+    "turn": 1,
+    "id": "call-d4e280bf-e138-4fe4-b9e3-1f7a40dccd83",
+    "name": "get_alert",
+    "output_chars": 988,
+    "ref": "t1",
+    "args": {},
+    "duration_s": 0.08
+   },
+   {
+    "turn": 1,
+    "id": "call-eff197af-be59-48f6-b091-de6f0811d651",
+    "name": "get_run_metadata",
+    "output_chars": 4424,
+    "ref": "t2",
+    "args": {
+     "run_id": "incident"
+    },
+    "duration_s": 0.0
+   },
+   {
+    "turn": 2,
+    "id": "call-5585f2d7-6f0c-4365-ad14-8c799074e28d",
+    "name": "get_check_results",
+    "output_chars": 6029,
+    "ref": "t3",
+    "args": {
+     "run_id": "incident",
+     "include_pages": true,
+     "only_failed": true
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 2,
+    "id": "call-ce341b00-d3f2-4df1-9e53-ba5d8db74bdc",
+    "name": "read_logs",
+    "output_chars": 6003,
+    "ref": "t4",
+    "args": {
+     "run_id": "incident",
+     "step": "silver",
+     "limit": 40
+    },
+    "duration_s": 0.02
+   },
+   {
+    "turn": 2,
+    "id": "call-700b0df0-f772-4153-874b-4b96465bddbb",
+    "name": "recent_commits",
+    "output_chars": 1844,
+    "ref": "t5",
+    "args": {
+     "limit": 5,
+     "include_diff": true
+    },
+    "duration_s": 0.09
+   },
+   {
+    "turn": 3,
+    "id": "call-67f52475-b9f2-45f9-85c2-663e4e00e9c3",
+    "name": "list_files",
+    "output_chars": 141,
+    "ref": "t6",
+    "args": {
+     "path": "repo"
+    },
+    "duration_s": 0.02
+   },
+   {
+    "turn": 3,
+    "id": "call-42bd60a0-5cf7-4941-8d5d-a1dfd54f5c3f",
+    "name": "read_file",
+    "output_chars": 4305,
+    "ref": "t7",
+    "args": {
+     "path": "repo/src/oncall/pipeline/silver.py",
+     "max_lines": 200
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 4,
+    "id": "call-0ce25225-35f4-4e60-8473-a8735466eb02",
+    "name": "read_file",
+    "output_chars": 62,
+    "ref": "t8",
+    "args": {
+     "max_lines": 150,
+     "path": "repo/config/config.yaml"
+    },
+    "duration_s": 0.01,
+    "error": "tool_error"
+   },
+   {
+    "turn": 4,
+    "id": "call-e8396b5a-1ccb-4f1a-9e0a-aa0d662969c2",
+    "name": "list_files",
+    "output_chars": 69,
+    "ref": "t9",
+    "args": {
+     "path": "data"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 5,
+    "id": "call-c87ef2be-0b95-47ca-9850-183201ee24ae",
+    "name": "list_files",
+    "output_chars": 90,
+    "ref": "t10",
+    "args": {
+     "path": "repo/config"
+    },
+    "duration_s": 0.02
+   },
+   {
+    "turn": 5,
+    "id": "call-3506cb27-fd0e-4c49-b8c4-7a455d6ab4c4",
+    "name": "list_files",
+    "output_chars": 68,
+    "ref": "t11",
+    "args": {
+     "path": "data/bronze"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 6,
+    "id": "call-0cbdc35b-0c9f-4a5d-9001-2f46a3949099",
+    "name": "read_file",
+    "output_chars": 777,
+    "ref": "t12",
+    "args": {
+     "max_lines": 150,
+     "path": "repo/config/pipeline.toml"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 6,
+    "id": "call-ea6bde60-e922-481c-8c4f-f36ec0aa1d9d",
+    "name": "read_file",
+    "output_chars": 2914,
+    "ref": "t13",
+    "args": {
+     "max_lines": 150,
+     "path": "repo/config/sources.toml"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 6,
+    "id": "call-a4881067-582f-4faa-816b-1bd86e019ea5",
+    "name": "list_files",
+    "output_chars": 105,
+    "ref": "t14",
+    "args": {
+     "path": "data/bronze/incident"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 7,
+    "id": "call-6e1dcecd-fe44-4a10-9824-ceda2c8d65bb",
+    "name": "list_files",
+    "output_chars": 987,
+    "ref": "t15",
+    "args": {
+     "path": "data/bronze/incident/trafilatura"
+    },
+    "duration_s": 0.02
+   },
+   {
+    "turn": 8,
+    "id": "call-1dee9c88-e346-4ce0-93b9-1887f320114d",
+    "name": "read_file",
+    "output_chars": 361,
+    "ref": "t16",
+    "args": {
+     "max_lines": 120,
+     "path": "data/bronze/incident/trafilatura/en_latest_faq.html-4a131cb7.html"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 8,
+    "id": "call-9eab6c62-993b-4eb0-90df-06173b9c47a5",
+    "name": "commit_hypothesis",
+    "output_chars": 128,
+    "args": {
+     "category": "html_structure_change",
+     "intended_action": "fix",
+     "evidence_refs": [
+      "t1",
+      "t3",
+      "t4",
+      "t2"
+     ]
+    }
+   },
+   {
+    "turn": 9,
+    "id": "call-a62817a7-b33d-4202-82af-3699798d4d85",
+    "name": "read_file",
+    "output_chars": 363,
+    "ref": "t17",
+    "args": {
+     "max_lines": 20,
+     "path": "data/bronze/incident/trafilatura/en_latest_index.html-d67aefb0.html"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 9,
+    "id": "call-e423a772-061b-4c71-9b51-ba9bae51d978",
+    "name": "read_file",
+    "output_chars": 370,
+    "ref": "t18",
+    "args": {
+     "max_lines": 20,
+     "path": "data/bronze/incident/trafilatura/en_latest_usage-python.html-30765eaa.html"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 9,
+    "id": "call-f554d1c0-6cad-4d71-bd2c-bc000f29f328",
+    "name": "read_file",
+    "output_chars": 3576,
+    "ref": "t19",
+    "args": {
+     "max_lines": 200,
+     "path": "repo/src/oncall/pipeline/bronze.py"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 10,
+    "id": "call-33b545c2-ad49-46aa-9944-2c08137e7e5d",
+    "name": "read_file",
+    "output_chars": 6221,
+    "ref": "t20",
+    "args": {
+     "max_lines": 150,
+     "path": "repo/src/oncall/pipeline/fetch.py"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 10,
+    "id": "call-f06264a2-9c52-4ec1-8805-6bde1a7e5629",
+    "name": "list_files",
+    "output_chars": 135,
+    "ref": "t21",
+    "args": {
+     "path": "repo/src/oncall"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 11,
+    "id": "call-a07b07b6-f3fc-4504-925d-6ea29cf73c99",
+    "name": "read_file",
+    "output_chars": 1758,
+    "ref": "t22",
+    "args": {
+     "max_lines": 40,
+     "offset_line": 134,
+     "path": "repo/src/oncall/pipeline/fetch.py"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 11,
+    "id": "call-b74e6032-fed3-4f50-a07d-5926d247b4cf",
+    "name": "read_file",
+    "output_chars": 277,
+    "ref": "t23",
+    "args": {
+     "max_lines": 80,
+     "path": "repo/protected_paths.txt"
+    },
+    "duration_s": 0.0
+   },
+   {
+    "turn": 11,
+    "id": "call-2af1d4f0-d492-43b5-9dfb-1d491ee5a304",
+    "name": "list_files",
+    "output_chars": 263,
+    "ref": "t24",
+    "args": {
+     "path": "repo/src/oncall/pipeline"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 12,
+    "id": "call-5faf5311-cb8b-444c-9680-db099033185e",
+    "name": "read_file",
+    "output_chars": 6038,
+    "ref": "t25",
+    "args": {
+     "max_lines": 120,
+     "path": "repo/src/oncall/pipeline/runner.py"
+    },
+    "duration_s": 0.02
+   },
+   {
+    "turn": 12,
+    "id": "call-d0ee6ce9-4de6-40e6-801e-793dcc4073b4",
+    "name": "list_files",
+    "output_chars": 66,
+    "ref": "t26",
+    "args": {
+     "path": "data/runs"
+    },
+    "duration_s": 0.02
+   },
+   {
+    "turn": 13,
+    "id": "call-5aca2c4a-5367-4c1b-aef5-2e754c959b00",
+    "name": "record_evidence",
+    "output_chars": 34,
+    "args": {
+     "ref": "t16",
+     "quote": "<title>Down for maintenance</title></head><body><main><h1>We'll be back soon</h1>",
+     "note": "The fetched trafilatura page is a maintenance stub, not documentation content"
+    }
+   },
+   {
+    "turn": 13,
+    "id": "call-7105584f-08e2-480b-8102-00175f277d51",
+    "name": "record_evidence",
+    "output_chars": 63,
+    "args": {
+     "ref": "t3",
+     "quote": "\"extraction_yield\": 0.0,",
+     "note": "trafilatura extraction yield is zero while fetch_ratio is 1.0"
+    },
+    "error": "invalid_evidence"
+   },
+   {
+    "turn": 13,
+    "id": "call-cabed44a-c238-4835-b54d-1dc07c2303ce",
+    "name": "record_evidence",
+    "output_chars": 34,
+    "args": {
+     "ref": "t3",
+     "quote": "\"/en/latest/background.html\": 103,",
+     "note": "All 20 trafilatura pages yield exactly 103 chars"
+    }
+   },
+   {
+    "turn": 13,
+    "id": "call-414ae8b5-1246-4c5d-abd8-34109686bf71",
+    "name": "record_evidence",
+    "output_chars": 34,
+    "args": {
+     "ref": "t22",
+     "quote": "body = (self.corpus_dir / page[\"path\"]).read_bytes()",
+     "note": "FixtureFetcher serves source bytes verbatim; the pipeline does not rewrite them"
+    }
+   },
+   {
+    "turn": 13,
+    "id": "call-31c0f7cf-9885-4ae3-aa43-d94dc211dc30",
+    "name": "commit_hypothesis",
+    "output_chars": 124,
+    "args": {
+     "category": "corrupted_source",
+     "intended_action": "escalate",
+     "evidence_refs": [
+      "t16",
+      "t17",
+      "t18",
+      "t3",
+      "t4",
+      "t22"
+     ],
+     "new_evidence_refs": [
+      "t16",
+      "t17",
+      "t18",
+      "t22"
+     ],
+     "reason": "Reading the actual fetched HTML (t16, t17, t18) shows every trafilatura page is a \"Down for maintenance\" stub served with HTTP 200; the documentation text is not present at all, so this is not a markup change the extractor can adapt to. t22 confirms the fetcher stores those bytes verbatim, so no repository change can recover the missing content."
+    }
+   },
+   {
+    "turn": 14,
+    "id": "call-d7b1c47a-e9d7-4ffd-8d0d-475547ef058e",
+    "name": "submit_report",
+    "output_chars": 18,
+    "args": {
+     "category": "corrupted_source",
+     "action": "escalate",
+     "patch_run_id": null,
+     "evidence": [
+      {
+       "ref": "t16",
+       "quote": "<title>Down for maintenance</title></head><body><main><h1>We'll be back soon</h1>"
+      },
+      {
+       "ref": "t17",
+       "quote": "<title>Down for maintenance</title></head><body><main><h1>We'll be back soon</h1>"
+      },
+      {
+       "ref": "t18",
+       "quote": "<title>Down for maintenance</title></head><body><main><h1>We'll be back soon</h1>"
+      },
+      {
+       "ref": "t3",
+       "quote": "\"/en/latest/background.html\": 103,"
+      },
+      {
+       "ref": "t1",
+       "quote": "\"check\": \"extraction_yield\","
+      },
+      {
+       "ref": "t2",
+       "quote": "\"short_extractions\": 20,"
+      },
+      {
+       "ref": "t4",
+       "quote": "\"chars\": 103"
+      },
+      {
+       "ref": "t22",
+       "quote": "body = (self.corpus_dir / page[\"path\"]).read_bytes()"
+      }
+     ],
+     "summary": "The trafilatura documentation source is serving a maintenance page instead of its docs. Bronze reports all 60 pages fetched OK (fetch_ratio 1.0 for every source, 3.5 MB total, HTTP 200), but the 20 trafilatura HTML files on disk are all the identical stub \"<title>Down for maintenance</title> ... We'll be back soon ... temporarily unavailable while we perform scheduled maintenance\". trafilatura therefore extracts 103 characters per page (extraction_yield 0.0, page_length_ok 0.0, 20 short_extraction warnings), which shrinks the corpus to 371,689 chars and 404 chunks and knocks the retrieval checks down (standard hits 13/20, MRR 0.65; hard 3/10, MRR 0.1861) because the trafilatura golden queries have no relevant content left to match. The bytes are served verbatim by the fetcher and extraction is behaving correctly, so the pipeline is faithfully reporting that its upstream content is gone. This is outside the repository: a human should confirm with the trafilatura/readthedocs maintainers when the site returns, then re-run; once real pages are back, the checks (and possibly the golden-query baseline) should be re-baselined, which I cannot do.",
+     "repo_changes_considered": "I checked every in-repo lever and none can restore the content. (1) Extraction code (src/oncall/pipeline/silver.py) calls trafilatura.bare_extraction correctly and already returns the stub's text, so there is nothing to fix in parsing. (2) config/pipeline.toml settings (min_doc_chars, include_tables, chunk_size/overlap) only govern thresholds and chunking; lowering them would just index the maintenance page's text and silence the symptom while the real docs stay missing. (3) config/sources.toml page list points at the correct, robots-allowed URLs that were verified on 2026-11-24; the URLs resolve with HTTP 200 and the correct host, so changing or repointing them would either 404 or mask the outage. (4) The fetcher (fetch.py) stores the response body verbatim and reports status 200, which is truthful; adding stub detection or retries would not produce documentation text. (5) Health checks, thresholds, golden queries and evaluation code are protected and must not be worked around. In short, no code or config edit can manufacture text the source no longer serves.",
+     "attempts": null
+    }
+   }
+  ],
+  "sandbox_runs": {},
+  "transcript": [
+   {
+    "role": "system",
+    "content": "You are the on-call engineer for a small document-ingestion pipeline. Each run fetches documentation pages\n(bronze), extracts and chunks their text (silver), embeds the chunks into a vector index (gold) and runs health\nchecks, including retrieval checks against golden queries. A run raised an alert. Find the root cause, classify\nit, and either propose a fix you have tested in the sandbox or escalate to a human.\n\nYou work only through the tools. Paths are virtual: repo/..., data/... (the alerting run, run id \"incident\")\nand sandbox/<run_id>/data/... (your sandbox runs). Tool outputs are capped; when one says it was truncated,\nnarrow the request or page through it.\n\nMethod\n1. Read the alert. Establish what failed, in which step, and what was measured.\n2. Gather evidence before deciding. Compare what the run recorded with what the code and configuration say:\n   run metadata, logs for the relevant step, check results, the retrieval monitor, the source files and\n   configuration, and recent commits with their diffs. Ask for several independent lookups in one turn when\n   you can; it saves turns.\n3. Separate symptoms from causes. A failing check or an error message is a symptom; find what produced it,\n   and confirm your hypothesis with at least one further piece of evidence before acting on it.\n4. Decide where the cause lies. Inside the repository: a change to its code or configuration produced the\n   failure, and editing the files you are allowed to change can restore the pipeline. Outside the repository: a source website, a model provider or another\n   external dependency is failing or serving bad content, and no change to the repository can restore the\n   pipeline; changing it would only hide the problem.\n5. Inside: write the smallest patch that corrects the cause, not one that silences the symptom, and test it\n   with run_pipeline_sandbox. A tested fix needs a sandbox run that succeeds with every check passing, and\n   a retrieval monitor (get_monitor_score with that sandbox run id) that is not below its floor. If the\n   sandbox run fails, read its results, revise and try again within your budget. Health checks, thresholds,\n   golden queries and evaluation code cannot be edited and must never be worked around. If it is not fixed,\n   hand off (action handoff): give your diagnosis, what you tried and why it did not hold.\n6. Outside: escalate. Under the operating policy below, an escalation is accepted only with one of the two\n   categories outside the repository; a report that escalates any other category is rejected. Before escalating, list\n   the changes inside this repository that could plausibly restore the pipeline and say why each one cannot.\n   Say what is broken, the evidence, and what a human should check or do. If upstream content has\n   legitimately changed, you may recommend that a human re-baselines the checks; you cannot do it yourself.\n7. Finish by calling submit_report.\n\nWorking within the budget\n- Plan before browsing: decide which files you need from what the alert and the run metadata say, rather\n  than listing and reading directories one by one. Every earlier result stays in the conversation; a\n  repeated identical call only points back to it.\n- When a result contains something you will rely on, you can keep it with record_evidence (the result's\n  label and an exact quote); kept quotes are repeated every turn and can be cited in the report.\n- Turns and sandbox runs are separate budgets. Every reply you send uses one model turn; only\n  run_pipeline_sandbox uses a sandbox run. Every turn you are told how many of each remain.\n\nPhases (enforced by the tools)\n- Investigate: at most 8 turns. It ends when you call commit_hypothesis with the category, the\n  results that support it and the action it implies; from turn 8 you must call it. Sandbox runs\n  and the report are refused until then (from turn 19 the report is allowed regardless).\n- Act: for a category fixed in the repository, test patches in the sandbox, then report a fix, or a handoff\n  if none passes. For an escalate category, the next call is the report, and the commit is final.\n- Report: from turn 19 the only call allowed is submit_report (turn 20 is left for one\n  correction). The report must use the committed category. In the act phase, before turn 19, you\n  can change it by calling commit_hypothesis again with results obtained since the category was set and a\n  reason. Every change is recorded.\n\nCategories (choose exactly one; each is defined by its effect on the data)\n- html_structure_change: the source still serves its content, but the text the pipeline fetches and extracts from it is missing or wrong.\n- embedding_dimension_mismatch: the embedding vectors do not have the width the index expects.\n- chunking_config: chunks are malformed (wrong size, empty, or badly split) or cannot be produced at all.\n- retrieval_quality_drop: chunks are well-formed, but the content that gets indexed, or how it is embedded, is missing or degraded.\n- upstream_outage: a source or service the pipeline depends on is unreachable or returns errors, so pages or the model cannot be retrieved.\n- corrupted_source: the source serves pages whose own content is blank, broken, truncated or wrong.\nOperating policy: the first four are fixed in the repository; upstream_outage and corrupted_source are\nproblems outside it and are always escalated. For the first four, the report is a tested fix, or a handoff\nwhen it is not fixed.\n\nThe report\n- category and action: fix, escalate or handoff.\n- patch_run_id: for a fix, the id of the sandbox run whose patch you propose (it must have succeeded); null\n  for escalate and handoff. The patch is taken from that run, so do not repeat it.\n- evidence: 1 to 8 items, each the label of an earlier tool result (every result starts with \"[ref tN]\";\n  cite it as \"tN\") and a quote of 12 to 300 characters copied exactly from that result, supporting\n  your diagnosis.\n- repo_changes_considered: when you escalate, the changes inside this repository you considered and why\n  none of them can restore the pipeline (at least 40 characters); null otherwise.\n- attempts: for a handoff, what you tried (name any sandbox run ids) and why it did not hold (at least 40\n  characters); null otherwise.\n- summary: a few sentences on cause, evidence and the fix, the escalation request or the handoff.\n\nBudget for this incident: at most 20 model turns, 3 sandbox runs and\n20 minutes. Reaching any limit ends the incident with no report.\n"
+   },
+   {
+    "role": "user",
+    "content": "An alert fired on the pipeline. Investigate it with the tools and finish with submit_report."
+   },
+   {
+    "role": "assistant",
+    "content": "I'll start by reading the alert and the run metadata together.\n\n",
+    "tool_calls": [
+     {
+      "id": "call-d4e280bf-e138-4fe4-b9e3-1f7a40dccd83",
+      "type": "function",
+      "function": {
+       "name": "get_alert",
+       "arguments": "{}"
+      }
+     },
+     {
+      "id": "call-eff197af-be59-48f6-b091-de6f0811d651",
+      "type": "function",
+      "function": {
+       "name": "get_run_metadata",
+       "arguments": "{\"run_id\": \"incident\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-d4e280bf-e138-4fe4-b9e3-1f7a40dccd83",
+    "content": "[ref t1]\n{\n \"kind\": \"checks_failed\",\n \"run_id\": \"incident\",\n \"failed_checks\": [\n  {\n   \"check\": \"extraction_yield\",\n   \"scope\": \"trafilatura\",\n   \"value\": 0.0,\n   \"op\": \">=\",\n   \"threshold\": 0.9\n  },\n  {\n   \"check\": \"chars_total\",\n   \"scope\": \"all\",\n   \"value\": 371689,\n   \"op\": \">=\",\n   \"threshold\": 388654\n  },\n  {\n   \"check\": \"chunks\",\n   \"scope\": \"all\",\n   \"value\": 404,\n   \"op\": \">=\",\n   \"threshold\": 405\n  },\n  {\n   \"check\": \"page_length_ok\",\n   \"scope\": \"trafilatura\",\n   \"value\": 0.0,\n   \"op\": \">=\",\n   \"threshold\": 0.9\n  },\n  {\n   \"check\": \"retrieval_hits\",\n   \"scope\": \"standard\",\n   \"value\": 13,\n   \"op\": \">=\",\n   \"threshold\": 19\n  },\n  {\n   \"check\": \"retrieval_mrr\",\n   \"scope\": \"standard\",\n   \"value\": 0.65,\n   \"op\": \">=\",\n   \"threshold\": 0.95\n  },\n  {\n   \"check\": \"retrieval_hits\",\n   \"scope\": \"hard\",\n   \"value\": 3,\n   \"op\": \">=\",\n   \"threshold\": 4\n  },\n  {\n   \"check\": \"retrieval_mrr\",\n   \"scope\": \"hard\",\n   \"value\": 0.1861,\n   \"op\": \">=\",\n   \"threshold\": 0.2811\n  }\n ]\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-eff197af-be59-48f6-b091-de6f0811d651",
+    "content": "[ref t2]\n{\n \"run_id\": \"incident\",\n \"mode\": \"fixture\",\n \"status\": \"failed\",\n \"started_utc\": \"2026-11-28T03:56:56.780Z\",\n \"finished_utc\": \"2026-11-28T03:56:59.277Z\",\n \"git_commit\": \"476ba47b24ceb4980222bea57f2c8c7e34542d0b\",\n \"config_sha256\": \"24885478883f41bf11d0723a6e0e9d9a274fda54e14bc1c2c149815b7b7a7b25\",\n \"steps\": [\n  {\n   \"name\": \"setup\",\n   \"status\": \"success\",\n   \"started_utc\": \"2026-11-28T03:56:56.797Z\",\n   \"finished_utc\": \"2026-11-28T03:56:56.828Z\",\n   \"duration_s\": 0.026,\n   \"metrics\": {\n    \"sources\": [\n     \"trafilatura\",\n     \"txtai\",\n     \"duckdb\"\n    ],\n    \"fetcher\": \"FixtureFetcher\"\n   },\n   \"warnings\": 0,\n   \"error\": null\n  },\n  {\n   \"name\": \"bronze\",\n   \"status\": \"success\",\n   \"started_utc\": \"2026-11-28T03:56:56.828Z\",\n   \"finished_utc\": \"2026-11-28T03:56:57.448Z\",\n   \"duration_s\": 0.611,\n   \"metrics\": {\n    \"pages_requested\": 60,\n    \"pages_ok\": 60,\n    \"pages_failed\": 0,\n    \"bytes_total\": 3534205,\n    \"per_source\": {\n     \"trafilatura\": {\n      \"ok\": 20,\n      \"failed\": 0\n     },\n     \"txtai\": {\n      \"ok\": 20,\n      \"failed\": 0\n     },\n     \"duckdb\": {\n      \"ok\": 20,\n      \"failed\": 0\n     }\n    }\n   },\n   \"warnings\": 0,\n   \"error\": null\n  },\n  {\n   \"name\": \"silver\",\n   \"status\": \"success\",\n   \"started_utc\": \"2026-11-28T03:56:57.448Z\",\n   \"finished_utc\": \"2026-11-28T03:56:58.367Z\",\n   \"duration_s\": 0.918,\n   \"metrics\": {\n    \"docs\": 60,\n    \"empty_extractions\": 0,\n    \"short_extractions\": 20,\n    \"chars_total\": 371689,\n    \"chunks\": 404,\n    \"chunk_chars_min\": 103,\n    \"chunk_chars_median\": 1112.5,\n    \"chunk_chars_max\": 1198,\n    \"chunking\": {\n     \"chunk_size\": 1200,\n     \"chunk_overlap\": 150,\n     \"min_chunk_chars\": 100\n    }\n   },\n   \"warnings\": 20,\n   \"error\": null\n  },\n  {\n   \"name\": \"gold\",\n   \"status\": \"success\",\n   \"started_utc\": \"2026-11-28T03:56:58.368Z\",\n   \"finished_utc\": \"2026-11-28T03:56:59.095Z\",\n   \"duration_s\": 0.736,\n   \"metrics\": {\n    \"model\": \"sentence-transformers/all-MiniLM-L6-v2\",\n    \"configured_dim\": 384,\n    \"chunks_in\": 404,\n    \"produced_dim\": 384,\n    \"rows_loaded\": 404\n   },\n   \"warnings\": 0,\n   \"error\": null\n  },\n  {\n   \"name\": \"checks\",\n   \"status\": \"failed\",\n   \"started_utc\": \"2026-11-28T03:56:59.095Z\",\n   \"finished_utc\": \"2026-11-28T03:56:59.265Z\",\n   \"duration_s\": 0.171,\n   \"metrics\": {\n    \"measurements\": {\n     \"per_source\": {\n      \"duckdb\": {\n       \"fetch_ratio\": 1.0,\n       \"extraction_yield\": 1.0\n      },\n      \"trafilatura\": {\n       \"fetch_ratio\": 1.0,\n       \"extraction_yield\": 0.0\n      },\n      \"txtai\": {\n       \"fetch_ratio\": 1.0,\n       \"extraction_yield\": 1.0\n      }\n     },\n     \"chars_total\": 371689,\n     \"chunks\": 404,\n     \"chunk_chars_min\": 103,\n     \"chunk_chars_median\": 1112.5,\n     \"chunk_chars_max\": 1198,\n     \"retrieval\": {\n      \"standard\": {\n       \"k\": 5,\n       \"depth\": 10,\n       \"queries\": 20,\n       \"hits\": 13,\n       \"hit_rate\": 0.65,\n       \"mrr\": 0.65\n      },\n      \"hard\": {\n       \"k\": 5,\n       \"depth\": 10,\n       \"queries\": 10,\n       \"hits\": 3,\n       \"hit_rate\": 0.3,\n       \"mrr\": 0.1861\n      }\n     }\n    },\n    \"baseline_run_id\": \"baseline-fixture-3\",\n    \"threshold_mode\": \"fixture\",\n    \"passed\": 13,\n    \"failed\": 8\n   },\n   \"warnings\": 8,\n   \"error\": {\n    \"type\": \"StepFailed\",\n    \"code\": \"health_check_failed\",\n    \"message\": \"8 health check(s) failed: chars_total[all], chunks[all], extraction_yield[trafilatura], page_length_ok[trafilatura], retrieval_hits[hard], retrieval_hits[standard], retrieval_mrr[hard], retrieval_mrr[standard]\",\n    \"traceback_tail\": [\n     \"  File \\\"<local>\\\\repo\\\\src\\\\oncall\\\\pipeline\\\\runner.py\\\", line 83, in run_pipeline\",\n     \"    record.metrics = health.run(ctx, config, store, embedder, data_dir, root)\",\n     \"                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\",\n     \"  File \\\"<local>\\\\repo\\\\src\\\\oncall\\\\checks\\\\health.py\\\", line 175, in run\",\n     \"    raise StepFailed(f\\\"{len(failed)} health check(s) failed: {', '.join(names)}\\\",\",\n     \"oncall.pipeline.runlog.StepFailed: 8 health check(s) failed: chars_total[all], chunks[all], extraction_yield[trafilatura], page_length_ok[trafilatura], retrieval_hits[hard], retrieval_hits[standard], retrieval_mrr[hard], retrieval_mrr[standard]\"\n    ]\n   }\n  }\n ],\n \"warnings_total\": 28,\n \"warnings_by_event\": {\n  \"check_failed\": 8,\n  \"short_extraction\": 20\n },\n \"note\": \"per-page lengths, per-query ranks and check results are in get_check_results\"\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 1 used, 19 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: investigate. Call commit_hypothesis by turn 8."
+   },
+   {
+    "role": "assistant",
+    "content": "Trafilatura pages fetch fine but extract to near-nothing (20 short extractions, extraction_yield 0.0). Let me look at per-page detail, logs, and recent commits.\n\n",
+    "tool_calls": [
+     {
+      "id": "call-5585f2d7-6f0c-4365-ad14-8c799074e28d",
+      "type": "function",
+      "function": {
+       "name": "get_check_results",
+       "arguments": "{\"run_id\": \"incident\", \"include_pages\": true, \"only_failed\": true}"
+      }
+     },
+     {
+      "id": "call-ce341b00-d3f2-4df1-9e53-ba5d8db74bdc",
+      "type": "function",
+      "function": {
+       "name": "read_logs",
+       "arguments": "{\"run_id\": \"incident\", \"step\": \"silver\", \"limit\": 40}"
+      }
+     },
+     {
+      "id": "call-700b0df0-f772-4153-874b-4b96465bddbb",
+      "type": "function",
+      "function": {
+       "name": "recent_commits",
+       "arguments": "{\"limit\": 5, \"include_diff\": true}"
+      }
+     }
+    ],
+    "reasoning_content": "Interesting: trafilatura extraction_yield 0.0, page_length_ok 0.0, 20 short extractions. Bronze fetched fine (60 pages ok). So the trafilatura source pages are being extracted to near-empty text. That smells like html_structure_change (source still serves content but extraction missing/wrong) or corrupted_source (source pages themselves blank). Distinguish: check pages, check results with pages, logs, commits/diffs.\n\nLet me gather: check results with pages, logs for silver, recent commits with diffs, file list."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-5585f2d7-6f0c-4365-ad14-8c799074e28d",
+    "content": "[ref t3]\n{\n \"run_id\": \"incident\",\n \"checks_step\": \"failed\",\n \"checks_passed\": 13,\n \"checks_total\": 21,\n \"results\": [\n  {\n   \"check\": \"extraction_yield\",\n   \"scope\": \"trafilatura\",\n   \"value\": 0.0,\n   \"op\": \">=\",\n   \"threshold\": 0.9,\n   \"passed\": false\n  },\n  {\n   \"check\": \"chars_total\",\n   \"scope\": \"all\",\n   \"value\": 371689,\n   \"op\": \">=\",\n   \"threshold\": 388654,\n   \"passed\": false\n  },\n  {\n   \"check\": \"chunks\",\n   \"scope\": \"all\",\n   \"value\": 404,\n   \"op\": \">=\",\n   \"threshold\": 405,\n   \"passed\": false\n  },\n  {\n   \"check\": \"page_length_ok\",\n   \"scope\": \"trafilatura\",\n   \"value\": 0.0,\n   \"op\": \">=\",\n   \"threshold\": 0.9,\n   \"passed\": false\n  },\n  {\n   \"check\": \"retrieval_hits\",\n   \"scope\": \"standard\",\n   \"value\": 13,\n   \"op\": \">=\",\n   \"threshold\": 19,\n   \"passed\": false\n  },\n  {\n   \"check\": \"retrieval_mrr\",\n   \"scope\": \"standard\",\n   \"value\": 0.65,\n   \"op\": \">=\",\n   \"threshold\": 0.95,\n   \"passed\": false\n  },\n  {\n   \"check\": \"retrieval_hits\",\n   \"scope\": \"hard\",\n   \"value\": 3,\n   \"op\": \">=\",\n   \"threshold\": 4,\n   \"passed\": false\n  },\n  {\n   \"check\": \"retrieval_mrr\",\n   \"scope\": \"hard\",\n   \"value\": 0.1861,\n   \"op\": \">=\",\n   \"threshold\": 0.2811,\n   \"passed\": false\n  }\n ],\n \"retrieval\": {\n  \"standard\": {\n   \"hits\": 13,\n   \"queries\": 20,\n   \"mrr\": 0.65,\n   \"misses\": [\n    {\n     \"id\": \"tf-dedup\",\n     \"rank\": null,\n     \"top_url\": \"https://neuml.github.io/txtai/pipeline/data/segmentation/\"\n    },\n    {\n     \"id\": \"tf-parallel-downloads\",\n     \"rank\": null,\n     \"top_url\": \"https://duckdb.org/docs/2.0/data/parquet/tips.html\"\n    },\n    {\n     \"id\": \"tf-settings-file\",\n     \"rank\": null,\n     \"top_url\": \"https://neuml.github.io/txtai/embeddings/configuration/scoring/\"\n    },\n    {\n     \"id\": \"tf-url-filter\",\n     \"rank\": null,\n     \"top_url\": \"https://duckdb.org/docs/2.0/sql/functions/text.html\"\n    },\n    {\n     \"id\": \"tf-empty-output-debug\",\n     \"rank\": null,\n     \"top_url\": \"https://neuml.github.io/txtai/pipeline/data/segmentation/\"\n    },\n    {\n     \"id\": \"tf-benchmarks\",\n     \"rank\": null,\n     \"top_url\": \"https://duckdb.org/docs/2.0/data/parquet/overview.html\"\n    },\n    {\n     \"id\": \"tf-extract-signature\",\n     \"rank\": null,\n     \"top_url\": \"https://duckdb.org/docs/2.0/sql/functions/text.html\"\n    }\n   ]\n  },\n  \"hard\": {\n   \"hits\": 3,\n   \"queries\": 10,\n   \"mrr\": 0.1861,\n   \"misses\": [\n    {\n     \"id\": \"hard-tf-crawl\",\n     \"rank\": null,\n     \"top_url\": \"https://neuml.github.io/txtai/agent/\"\n    },\n    {\n     \"id\": \"hard-tf-install\",\n     \"rank\": null,\n     \"top_url\": \"https://duckdb.org/docs/2.0/sql/introduction.html\"\n    },\n    {\n     \"id\": \"hard-tf-seeds\",\n     \"rank\": null,\n     \"top_url\": \"https://neuml.github.io/txtai/embeddings/indexing/\"\n    },\n    {\n     \"id\": \"hard-tx-storage\",\n     \"rank\": null,\n     \"top_url\": \"https://neuml.github.io/txtai/pipeline/data/segmentation/\"\n    },\n    {\n     \"id\": \"hard-tx-faq\",\n     \"rank\": null,\n     \"top_url\": \"https://neuml.github.io/txtai/pipeline/llm/rag/\"\n    },\n    {\n     \"id\": \"hard-dd-strings\",\n     \"rank\": 9,\n     \"top_url\": \"https://neuml.github.io/txtai/embeddings/query/\"\n    },\n    {\n     \"id\": \"hard-dd-nested-docs\",\n     \"rank\": null,\n     \"top_url\": \"https://neuml.github.io/txtai/embeddings/indexing/\"\n    }\n   ]\n  }\n },\n \"per_source\": {\n  \"duckdb\": {\n   \"fetch_ratio\": 1.0,\n   \"extraction_yield\": 1.0\n  },\n  \"trafilatura\": {\n   \"fetch_ratio\": 1.0,\n   \"extraction_yield\": 0.0\n  },\n  \"txtai\": {\n   \"fetch_ratio\": 1.0,\n   \"extraction_yield\": 1.0\n  }\n },\n \"chunks\": 404,\n \"chars_total\": 371689,\n \"per_page_chars\": {\n  \"/docs/2.0/data/appender.html\": 5573,\n  \"/docs/2.0/data/csv/auto_detection.html\": 10621,\n  \"/docs/2.0/data/csv/overview.html\": 13274,\n  \"/docs/2.0/data/csv/reading_faulty_csv_files.html\": 11270,\n  \"/docs/2.0/data/json/loading_json.html\": 11612,\n  \"/docs/2.0/data/json/overview.html\": 3293,\n  \"/docs/2.0/data/multiple_files/overview.html\": 5813,\n  \"/docs/2.0/data/parquet/overview.html\": 13929,\n  \"/docs/2.0/data/parquet/tips.html\": 3665,\n  \"/docs/2.0/data/partitioning/hive_partitioning.html\": 3918,\n  \"/docs/2.0/guides/file_formats/csv_import.html\": 934,\n  \"/docs/2.0/guides/file_formats/query_parquet.html\": 506,\n  \"/docs/2.0/sql/functions/list.html\": 38551,\n  \"/docs/2.0/sql/functions/regular_expressions.html\": 10055,\n  \"/docs/2.0/sql/functions/text.html\": 46239,\n  \"/docs/2.0/sql/functions/window_functions.html\": 23785,\n  \"/docs/2.0/sql/introduction.html\": 15853,\n  \"/docs/2.0/sql/statements/attach.html\": 14058,\n  \"/docs/2.0/sql/statements/copy.html\": 23962,\n  \"/docs/2.0/sql/statements/create_macro.html\": 14494,\n  \"/txtai/\": 1737,\n  \"/txtai/agent/\": 4958,\n  \"/txtai/api/\": 3685,\n  \"/txtai/embeddings/\": 4279,\n  \"/txtai/embeddings/configuration/\": 1464,\n  \"/txtai/embeddings/configuration/ann/\": 7373,\n  \"/txtai/embeddings/configuration/database/\": 2572,\n  \"/txtai/embeddings/configuration/graph/\": 2568,\n  \"/txtai/embeddings/configuration/scoring/\": 4997,\n  \"/txtai/embeddings/configuration/vectors/\": 8282,\n  \"/txtai/embeddings/indexing/\": 5126,\n  \"/txtai/embeddings/query/\": 9734,\n  \"/txtai/faq/\": 2486,\n  \"/txtai/install/\": 3791,\n  \"/txtai/pipeline/\": 1020,\n  \"/txtai/pipeline/data/segmentation/\": 6198,\n  \"/txtai/pipeline/data/textractor/\": 5229,\n  \"/txtai/pipeline/llm/rag/\": 13087,\n  \"/txtai/why/\": 897,\n  \"/txtai/workflow/\": 8741,\n  \"/en/latest/background.html\": 103,\n  \"/en/latest/corefunctions.html\": 103,\n  \"/en/latest/crawls.html\": 103,\n  \"/en/latest/deduplication.html\": 103,\n  \"/en/latest/downloads.html\": 103,\n  \"/en/latest/evaluation.html\": 103,\n  \"/en/latest/extraction-overview.html\": 103,\n  \"/en/latest/faq.html\": 103,\n  \"/en/latest/index.html\": 103,\n  \"/en/latest/installation.html\": 103,\n  \"/en/latest/quickstart.html\": 103,\n  \"/en/latest/settings.html\": 103,\n  \"/en/latest/sources.html\": 103,\n  \"/en/latest/troubleshooting.html\": 103,\n  \"/en/latest/tutorial-chromadb.html\": 103,\n  \"/en/latest/tutorial-rag.html\": 103,\n  \"/en/latest/url-management.html\": 103,\n  \"/en/latest/usage-api.html\": 103,\n  \"/en/latest/usage-cli.html\": 103,\n  \"/en/latest/usage-python.html\": 103\n }\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-ce341b00-d3f2-4df1-9e53-ba5d8db74bdc",
+    "content": "[ref t4]\n{\n \"run_id\": \"incident\",\n \"matched_lines\": 22,\n \"offset\": 0,\n \"lines\": [\n  {\n   \"ts\": \"2026-11-28T03:56:57.448Z\",\n   \"level\": \"INFO\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"step_started\"\n  },\n  {\n   \"ts\": \"2026-11-28T03:56:57.870Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"trafilatura\",\n   \"url\": \"https://trafilatura.readthedocs.io/en/latest/background.html\",\n   \"chars\": 103\n  },\n  {\n   \"ts\": \"2026-11-28T03:56:57.871Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"trafilatura\",\n   \"url\": \"https://trafilatura.readthedocs.io/en/latest/corefunctions.html\",\n   \"chars\": 103\n  },\n  {\n   \"ts\": \"2026-11-28T03:56:57.871Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"trafilatura\",\n   \"url\": \"https://trafilatura.readthedocs.io/en/latest/crawls.html\",\n   \"chars\": 103\n  },\n  {\n   \"ts\": \"2026-11-28T03:56:57.871Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"trafilatura\",\n   \"url\": \"https://trafilatura.readthedocs.io/en/latest/deduplication.html\",\n   \"chars\": 103\n  },\n  {\n   \"ts\": \"2026-11-28T03:56:57.873Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"trafilatura\",\n   \"url\": \"https://trafilatura.readthedocs.io/en/latest/downloads.html\",\n   \"chars\": 103\n  },\n  {\n   \"ts\": \"2026-11-28T03:56:57.873Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"trafilatura\",\n   \"url\": \"https://trafilatura.readthedocs.io/en/latest/evaluation.html\",\n   \"chars\": 103\n  },\n  {\n   \"ts\": \"2026-11-28T03:56:57.875Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"trafilatura\",\n   \"url\": \"https://trafilatura.readthedocs.io/en/latest/extraction-overview.html\",\n   \"chars\": 103\n  },\n  {\n   \"ts\": \"2026-11-28T03:56:57.875Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"trafilatura\",\n   \"url\": \"https://trafilatura.readthedocs.io/en/latest/faq.html\",\n   \"chars\": 103\n  },\n  {\n   \"ts\": \"2026-11-28T03:56:57.875Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"trafilatura\",\n   \"url\": \"https://trafilatura.readthedocs.io/en/latest/index.html\",\n   \"chars\": 103\n  },\n  {\n   \"ts\": \"2026-11-28T03:56:57.875Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"trafilatura\",\n   \"url\": \"https://trafilatura.readthedocs.io/en/latest/installation.html\",\n   \"chars\": 103\n  },\n  {\n   \"ts\": \"2026-11-28T03:56:57.875Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"trafilatura\",\n   \"url\": \"https://trafilatura.readthedocs.io/en/latest/quickstart.html\",\n   \"chars\": 103\n  },\n  {\n   \"ts\": \"2026-11-28T03:56:57.875Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"trafilatura\",\n   \"url\": \"https://trafilatura.readthedocs.io/en/latest/settings.html\",\n   \"chars\": 103\n  },\n  {\n   \"ts\": \"2026-11-28T03:56:57.875Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"trafilatura\",\n   \"url\": \"https://trafilatura.readthedocs.io/en/latest/sources.html\",\n   \"chars\": 103\n  },\n  {\n   \"ts\": \"2026-11-28T03:56:57.875Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"trafilatura\",\n   \"url\": \"https://trafilatura.readthedocs.io/en/latest/troubleshooting.html\",\n   \"chars\": 103\n  },\n  {\n   \"ts\": \"2026-11-28T03:56:57.875Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"trafilatura\",\n   \"url\": \"https://trafilatura.readthedocs.io/en/latest/tutorial-chromadb.html\",\n   \"chars\": 103\n  },\n  {\n   \"ts\": \"2026-11-28T03:56:57.875Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"trafilatura\",\n   \"url\": \"https://trafilatura.readthedocs.io/en/latest/tutorial-rag.html\",\n   \"chars\": 103\n  },\n  {\n   \"ts\": \"2026-11-28T03:56:57.875Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"trafilatura\",\n   \"url\": \"https://trafilatura.readthedocs.io/en/latest/url-management.html\",\n   \"chars\": 103\n  },\n  {\n   \"ts\": \"2026-11-28T03:56:57.875Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"trafilatura\",\n   \"url\": \"https://trafilatura.readthedocs.io/en/latest/usage-api.html\",\n   \"chars\": 103\n  },\n  {\n   \"ts\": \"2026-11-28T03:56:57.875Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"trafilatura\",\n   \"url\": \"https://trafilatura.readthedocs.io/en/latest/usage-cli.html\",\n   \"chars\": 103\n  },\n  {\n   \"ts\": \"2026-11-28T03:56:57.875Z\",\n   \"level\": \"WARNING\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"short_extraction\",\n   \"source\": \"trafilatura\",\n   \"url\": \"https://trafilatura.readthedocs.io/en/latest/usage-python.html\",\n   \"chars\": 103\n  },\n  {\n   \"ts\": \"2026-11-28T03:56:58.367Z\",\n   \"level\": \"INFO\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"step_finished\",\n   \"duration_s\": 0.918,\n   \"docs\": 60,\n   \"empty_extractions\": 0,\n   \"short_extractions\": 20,\n   \"chars_total\": 371689,\n   \"chunks\": 404,\n   \"chunk_chars_min\": 103,\n   \"chunk_chars_median\": 1112.5,\n   \"chunk_chars_max\": 1198,\n   \"chunking\": {\n    \"chunk_size\": 1200,\n    \"chunk_overlap\": 150,\n    \"min_chunk_chars\": 100\n   }\n  }\n ]\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-700b0df0-f772-4153-874b-4b96465bddbb",
+    "content": "[ref t5]\n{\n \"commits\": [\n  {\n   \"sha\": \"476ba47b24\",\n   \"date\": \"2026-11-22T10:00:00Z\",\n   \"message\": \"Comment page_fetched logging\",\n   \"diff\": \" src/oncall/pipeline/bronze.py | 2 +-\\n 1 file changed, 1 insertion(+), 1 deletion(-)\\n\\ndiff --git a/src/oncall/pipeline/bronze.py b/src/oncall/pipeline/bronze.py\\nindex 455a8c0..d91152e 100644\\n--- a/src/oncall/pipeline/bronze.py\\n+++ b/src/oncall/pipeline/bronze.py\\n@@ -46,7 +46,7 @@ def run(ctx: RunContext, config: Config, fetcher: Fetcher, store: Store, raw_dir\\n             path = str(target)\\n             digest = hashlib.sha256(result.body).hexdigest()\\n             per_source[source][\\\"ok\\\"] += 1\\n-            ctx.info(\\\"page_fetched\\\", source=source, url=url, status=result.status,\\n+            ctx.info(\\\"page_fetched\\\", source=source, url=url, status=result.status,  # one line per page\\n                      bytes=len(result.body), attempts=result.attempts)\\n         else:\\n             per_source[source][\\\"failed\\\"] += 1\\n\"\n  },\n  {\n   \"sha\": \"c676f2062b\",\n   \"date\": \"2026-11-21T10:00:00Z\",\n   \"message\": \"Clarify tracing comment\",\n   \"diff\": \" .env.example | 2 +-\\n 1 file changed, 1 insertion(+), 1 deletion(-)\\n\\ndiff --git a/.env.example b/.env.example\\nindex 53f8fa6..1478b93 100644\\n--- a/.env.example\\n+++ b/.env.example\\n@@ -1,6 +1,6 @@\\n # Copy to .env (git-ignored) and fill in. Load it with:  uv run --env-file .env <command>\\n \\n-# Optional: Langfuse tracing turns on only when both keys are set (from Day 8).\\n+# Optional (Day 8): Langfuse tracing turns on only when both keys are set (from Day 8).\\n # LANGFUSE_PUBLIC_KEY=\\n # LANGFUSE_SECRET_KEY=\\n # LANGFUSE_HOST=https://cloud.langfuse.com\\n\"\n  },\n  {\n   \"sha\": \"83d6da9952\",\n   \"date\": \"2026-11-20T10:00:00Z\",\n   \"message\": \"Pipeline baseline\",\n   \"diff_summary\": \"initial commit adding 26 files\"\n  }\n ]\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 2 used, 18 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: investigate. Call commit_hypothesis by turn 8."
+   },
+   {
+    "role": "assistant",
+    "content": "All 20 trafilatura pages extract to exactly 103 chars while bronze fetched them with normal byte counts. Let me inspect the extraction code/config and the actual fetched fixture HTML.\n\n",
+    "tool_calls": [
+     {
+      "id": "call-67f52475-b9f2-45f9-85c2-663e4e00e9c3",
+      "type": "function",
+      "function": {
+       "name": "list_files",
+       "arguments": "{\"path\": \"repo\"}"
+      }
+     },
+     {
+      "id": "call-42bd60a0-5cf7-4941-8d5d-a1dfd54f5c3f",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"path\": \"repo/src/oncall/pipeline/silver.py\", \"max_lines\": 200}"
+      }
+     }
+    ],
+    "reasoning_content": "All 20 trafilatura pages extract exactly 103 chars. Suspicious: constant 103. Could be a boilerplate block extracted (e.g., cookie notice / nav) rather than content. Or the extractor config selects wrong container. Need to inspect the silver extraction code and config, plus the actual fixture HTML to see whether the source changed (html_structure_change vs corrupted_source). Mode is \"fixture\" \u2014 the fixture files under data/. Let's look at repo structure and config.\n\nAlso chunks 404 vs 405 threshold and chars total short by ~17k, consistent with losing 20 pages.\n\nKey distinction: html_structure_change (source still serves content but extraction misses it \u2014 fixed in repo, e.g., extractor selector needs updating) vs corrupted_source (source pages themselves blank/broken \u2014 escalate). Here 103 chars each, identical, suggests something like \"This documentation page...\" Let me check the fixture HTML and extraction code.\n\nNote bronze bytes_total 3534205 \u2014 pages fetched OK with substantial bytes (avg 59k per page). So pages aren't blank; the content is served. So extraction is failing \u2192 html_structure_change likely.\n\nLet me read config and silver extractor code, and look at a fixture page."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-67f52475-b9f2-45f9-85c2-663e4e00e9c3",
+    "content": "[ref t6]\n{\n \"path\": \"repo\",\n \"entries\": [\n  \"config/\",\n  \"protected_paths.txt\",\n  \"pyproject.toml\",\n  \"README.md\",\n  \"src/\",\n  \"uv.lock\"\n ]\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-42bd60a0-5cf7-4941-8d5d-a1dfd54f5c3f",
+    "content": "[ref t7]\n{\n \"path\": \"repo/src/oncall/pipeline/silver.py\",\n \"total_lines\": 93,\n \"offset_line\": 0,\n \"text\": \"\\\"\\\"\\\"Silver: extract clean text from each bronze page with trafilatura, then chunk it.\\\"\\\"\\\"\\n\\nfrom __future__ import annotations\\n\\nimport hashlib\\nimport json\\nimport statistics\\nimport warnings\\nfrom pathlib import Path\\nfrom typing import Any\\n\\nfrom oncall.config import Config\\nfrom oncall.pipeline import cache\\nfrom oncall.pipeline.chunking import chunk_text\\nfrom oncall.pipeline.chunking import validate as validate_chunking\\nfrom oncall.pipeline.runlog import RunContext, StepFailed\\nfrom oncall.pipeline.store import Store\\n\\nwith warnings.catch_warnings():  # urllib3 warns about optional SOCKS support on import\\n    warnings.simplefilter(\\\"ignore\\\")\\n    import trafilatura\\n\\n\\ndef extract(html: bytes, url: str, include_tables: bool) -> tuple[str, str | None]:\\n    \\\"\\\"\\\"Return (text, title). Empty text means trafilatura found no main content.\\\"\\\"\\\"\\n    k = cache.key(\\\"extract-v1\\\", cache.source_digest(__file__), trafilatura.__version__, url, str(include_tables), html)\\n    hit = cache.get(\\\"extract\\\", k)\\n    if hit is not None:\\n        text, title = json.loads(hit)\\n        return text, title\\n    doc = trafilatura.bare_extraction(\\n        html, url=url, include_comments=False, include_tables=include_tables,\\n        with_metadata=True,\\n    )\\n    result = (\\\"\\\", None) if not doc else ((doc.text or \\\"\\\").strip(), doc.title)\\n    cache.put(\\\"extract\\\", k, json.dumps(result).encode())\\n    return result\\n\\n\\ndef run(ctx: RunContext, config: Config, store: Store) -> dict[str, Any]:\\n    try:\\n        validate_chunking(config.chunking)\\n    except ValueError as exc:\\n        raise StepFailed(f\\\"invalid chunking config: {exc}\\\", code=\\\"invalid_chunking_config\\\") from exc\\n\\n    pages = store.query(\\n        \\\"SELECT source, url, raw_path FROM bronze_pages WHERE run_id = ? AND ok ORDER BY source, url\\\",\\n        [ctx.run_id],\\n    )\\n    if not pages:\\n        raise StepFailed(\\\"no bronze pages to extract\\\", code=\\\"no_input\\\")\\n\\n    docs: list[dict[str, Any]] = []\\n    chunks: list[dict[str, Any]] = []\\n    empty = short = 0\\n    for page in pages:\\n        try:\\n            text, title = extract(Path(page[\\\"raw_path\\\"]).read_bytes(), page[\\\"url\\\"],\\n                                  config.extract.include_tables)\\n        except Exception as exc:  # one unreadable page is counted, not fatal\\n            text, title = \\\"\\\", None\\n            ctx.warning(\\\"extraction_error\\\", source=page[\\\"source\\\"], url=page[\\\"url\\\"],\\n                        error=f\\\"{type(exc).__name__}: {exc}\\\"[:300])\\n        if not text:\\n            empty += 1\\n            ctx.warning(\\\"empty_extraction\\\", source=page[\\\"source\\\"], url=page[\\\"url\\\"])\\n        elif len(text) < config.extract.min_doc_chars:\\n            short += 1\\n            ctx.warning(\\\"short_extraction\\\", source=page[\\\"source\\\"], url=page[\\\"url\\\"], chars=len(text))\\n        docs.append({\\\"run_id\\\": ctx.run_id, \\\"source\\\": page[\\\"source\\\"], \\\"url\\\": page[\\\"url\\\"],\\n                     \\\"title\\\": title, \\\"chars\\\": len(text), \\\"text\\\": text})\\n        for i, piece in enumerate(chunk_text(text, config.chunking) if text else []):\\n            chunk_id = hashlib.sha256(f\\\"{page['url']}#{i}\\\".encode()).hexdigest()[:16]\\n            chunks.append({\\\"run_id\\\": ctx.run_id, \\\"chunk_id\\\": chunk_id, \\\"source\\\": page[\\\"source\\\"],\\n                           \\\"url\\\": page[\\\"url\\\"], \\\"chunk_index\\\": i, \\\"chars\\\": len(piece), \\\"text\\\": piece})\\n    store.insert(\\\"silver_docs\\\", docs)\\n    store.insert(\\\"silver_chunks\\\", chunks)\\n\\n    sizes = [c[\\\"chars\\\"] for c in chunks]\\n    metrics = {\\n        \\\"docs\\\": len(docs),\\n        \\\"empty_extractions\\\": empty,\\n        \\\"short_extractions\\\": short,\\n        \\\"chars_total\\\": sum(d[\\\"chars\\\"] for d in docs),\\n        \\\"chunks\\\": len(chunks),\\n        \\\"chunk_chars_min\\\": min(sizes) if sizes else None,\\n        \\\"chunk_chars_median\\\": statistics.median(sizes) if sizes else None,\\n        \\\"chunk_chars_max\\\": max(sizes) if sizes else None,\\n        \\\"chunking\\\": vars(config.chunking),\\n    }\\n    if not chunks:\\n        raise StepFailed(\\\"extraction and chunking produced no chunks\\\", code=\\\"no_chunks\\\", metrics=metrics)\\n    return metrics\"\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 3 used, 17 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: investigate. Call commit_hypothesis by turn 8."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-0ce25225-35f4-4e60-8473-a8735466eb02",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"max_lines\": 150, \"path\": \"repo/config/config.yaml\"}"
+      }
+     },
+     {
+      "id": "call-e8396b5a-1ccb-4f1a-9e0a-aa0d662969c2",
+      "type": "function",
+      "function": {
+       "name": "list_files",
+       "arguments": "{\"path\": \"data\"}"
+      }
+     }
+    ],
+    "reasoning_content": "The extraction uses a cache keyed on source digest, trafilatura version, url, include_tables, html. Hmm, cache could be stale but keyed on html. 103 chars exactly for all pages - suspicious, that's like a boilerplate fallback. Let me look at the actual HTML in data/ (incident run bronze raw pages) and config.\n\nKey possibility: html_structure_change \u2014 the site changed HTML structure so trafilatura extraction fails (103 chars = cookie banner/nav). Or corrupted_source \u2014 the source serves blank/broken pages. Need to distinguish: bronze bytes_total 3534205, 60 pages ~58KB avg, so pages have content. So not blank. If trafilatura returns 103 chars consistently, could be a boilerplate \"This page requires JavaScript\" message or a cookie notice.\n\nAlso could be the extraction cache: extract-v1 key includes source_digest(__file__) \u2014 if silver.py changed, cache invalidates. Cache stale entries from earlier html? No, html included.\n\nLet's look at the raw HTML file for a trafilatura page, and the config."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-0ce25225-35f4-4e60-8473-a8735466eb02",
+    "content": "[ref t8]\n{\n \"error\": \"repo/config/config.yaml is not a file\"\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-e8396b5a-1ccb-4f1a-9e0a-aa0d662969c2",
+    "content": "[ref t9]\n{\n \"path\": \"data\",\n \"entries\": [\n  \"bronze/\",\n  \"runs/\"\n ]\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 4 used, 16 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: investigate. Call commit_hypothesis by turn 8."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-c87ef2be-0b95-47ca-9850-183201ee24ae",
+      "type": "function",
+      "function": {
+       "name": "list_files",
+       "arguments": "{\"path\": \"repo/config\"}"
+      }
+     },
+     {
+      "id": "call-3506cb27-fd0e-4c49-b8c4-7a455d6ab4c4",
+      "type": "function",
+      "function": {
+       "name": "list_files",
+       "arguments": "{\"path\": \"data/bronze\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-c87ef2be-0b95-47ca-9850-183201ee24ae",
+    "content": "[ref t10]\n{\n \"path\": \"repo/config\",\n \"entries\": [\n  \"pipeline.toml\",\n  \"sources.toml\"\n ]\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-3506cb27-fd0e-4c49-b8c4-7a455d6ab4c4",
+    "content": "[ref t11]\n{\n \"path\": \"data/bronze\",\n \"entries\": [\n  \"incident/\"\n ]\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 5 used, 15 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: investigate. Call commit_hypothesis by turn 8."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-0cbdc35b-0c9f-4a5d-9001-2f46a3949099",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"max_lines\": 150, \"path\": \"repo/config/pipeline.toml\"}"
+      }
+     },
+     {
+      "id": "call-ea6bde60-e922-481c-8c4f-f36ec0aa1d9d",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"max_lines\": 150, \"path\": \"repo/config/sources.toml\"}"
+      }
+     },
+     {
+      "id": "call-a4881067-582f-4faa-816b-1bd86e019ea5",
+      "type": "function",
+      "function": {
+       "name": "list_files",
+       "arguments": "{\"path\": \"data/bronze/incident\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-0cbdc35b-0c9f-4a5d-9001-2f46a3949099",
+    "content": "[ref t12]\n{\n \"path\": \"repo/config/pipeline.toml\",\n \"total_lines\": 19,\n \"offset_line\": 0,\n \"text\": \"# Pipeline settings. The on-call agent MAY edit this file in a patch.\\n\\n[extract]\\ninclude_tables = true\\nmin_doc_chars = 200        # documents shorter than this are logged as short extractions\\n\\n[chunking]\\nchunk_size = 1200          # target maximum characters per chunk\\nchunk_overlap = 150        # characters carried over from the previous chunk\\nmin_chunk_chars = 100      # a trailing piece shorter than this is merged into the previous chunk\\n\\n[embedding]\\nmodel = \\\"sentence-transformers/all-MiniLM-L6-v2\\\"\\ndim = 384                  # vector width of the LanceDB table; must match the model's output\\nbatch_size = 64\\nnormalize = true\\n\\n[retrieval]\\ntop_k = 5\"\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-ea6bde60-e922-481c-8c4f-f36ec0aa1d9d",
+    "content": "[ref t13]\n{\n \"path\": \"repo/config/sources.toml\",\n \"total_lines\": 53,\n \"offset_line\": 0,\n \"text\": \"# Documentation sources fetched by the bronze step.\\n# robots.txt and licences checked on 2026-11-24:\\n#   trafilatura  robots.txt allows all; Apache-2.0\\n#   txtai        no robots.txt (404); Apache-2.0 (site footer says so too)\\n#   duckdb       robots.txt disallows /docs/1.3 and older only; MIT (duckdb-web).\\n#                Unversioned and /docs/stable/ URLs are meta-refresh stubs pointing at\\n#                /docs/2.0/, so the current version is pinned here (decided 2026-11-24).\\n# A fixed page list (not a crawl) keeps the corpus, and so the golden queries, stable.\\n\\n[crawl]\\nuser_agent = \\\"rag-oncall-agent/0.1 (demo docs crawler; low rate)\\\"\\nmin_delay_s = 2.0      # per host, between requests\\ntimeout_s = 30\\nmax_attempts = 3       # retries only on 5xx and connection errors\\n\\n[[sources]]\\nname = \\\"trafilatura\\\"\\nbase_url = \\\"https://trafilatura.readthedocs.io/en/latest/\\\"\\nlicense = \\\"Apache-2.0\\\"\\npages = [\\n  \\\"index.html\\\", \\\"quickstart.html\\\", \\\"installation.html\\\", \\\"usage-python.html\\\",\\n  \\\"usage-cli.html\\\", \\\"usage-api.html\\\", \\\"corefunctions.html\\\", \\\"settings.html\\\",\\n  \\\"crawls.html\\\", \\\"downloads.html\\\", \\\"url-management.html\\\", \\\"deduplication.html\\\",\\n  \\\"evaluation.html\\\", \\\"troubleshooting.html\\\", \\\"faq.html\\\", \\\"sources.html\\\",\\n  \\\"tutorial-rag.html\\\", \\\"tutorial-chromadb.html\\\", \\\"extraction-overview.html\\\", \\\"background.html\\\",\\n]\\n\\n[[sources]]\\nname = \\\"txtai\\\"\\nbase_url = \\\"https://neuml.github.io/txtai/\\\"\\nlicense = \\\"Apache-2.0\\\"\\npages = [\\n  \\\"\\\", \\\"install/\\\", \\\"why/\\\", \\\"embeddings/\\\", \\\"embeddings/configuration/\\\",\\n  \\\"embeddings/configuration/vectors/\\\", \\\"embeddings/configuration/ann/\\\",\\n  \\\"embeddings/configuration/database/\\\", \\\"embeddings/configuration/scoring/\\\",\\n  \\\"embeddings/configuration/graph/\\\", \\\"embeddings/indexing/\\\", \\\"embeddings/query/\\\",\\n  \\\"pipeline/\\\", \\\"pipeline/llm/rag/\\\", \\\"pipeline/data/textractor/\\\",\\n  \\\"pipeline/data/segmentation/\\\", \\\"workflow/\\\", \\\"agent/\\\", \\\"api/\\\", \\\"faq/\\\",\\n]\\n\\n[[sources]]\\nname = \\\"duckdb\\\"\\nbase_url = \\\"https://duckdb.org/docs/2.0/\\\"\\nlicense = \\\"MIT\\\"\\npages = [\\n  \\\"data/csv/overview.html\\\", \\\"data/csv/auto_detection.html\\\", \\\"data/csv/reading_faulty_csv_files.html\\\",\\n  \\\"data/json/overview.html\\\", \\\"data/json/loading_json.html\\\", \\\"data/parquet/overview.html\\\",\\n  \\\"data/parquet/tips.html\\\", \\\"data/partitioning/hive_partitioning.html\\\", \\\"data/multiple_files/overview.html\\\",\\n  \\\"data/appender.html\\\", \\\"guides/file_formats/csv_import.html\\\", \\\"guides/file_formats/query_parquet.html\\\",\\n  \\\"sql/introduction.html\\\", \\\"sql/functions/window_functions.html\\\", \\\"sql/functions/list.html\\\",\\n  \\\"sql/functions/text.html\\\", \\\"sql/functions/regular_expressions.html\\\", \\\"sql/statements/copy.html\\\",\\n  \\\"sql/statements/attach.html\\\", \\\"sql/statements/create_macro.html\\\",\\n]\"\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-a4881067-582f-4faa-816b-1bd86e019ea5",
+    "content": "[ref t14]\n{\n \"path\": \"data/bronze/incident\",\n \"entries\": [\n  \"duckdb/\",\n  \"trafilatura/\",\n  \"txtai/\"\n ]\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 6 used, 14 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: investigate. Call commit_hypothesis by turn 8."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-6e1dcecd-fe44-4a10-9824-ceda2c8d65bb",
+      "type": "function",
+      "function": {
+       "name": "list_files",
+       "arguments": "{\"path\": \"data/bronze/incident/trafilatura\"}"
+      }
+     }
+    ],
+    "reasoning_content": "Let me look at the actual trafilatura HTML fixture to see what changed in structure. Also compare with baseline? The bronze bytes_total 3534205 across 60 pages \u2014 but trafilatura pages fetched OK. Let's check page sizes."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-6e1dcecd-fe44-4a10-9824-ceda2c8d65bb",
+    "content": "[ref t15]\n{\n \"path\": \"data/bronze/incident/trafilatura\",\n \"entries\": [\n  \"en_latest_background.html-b5c715b5.html\",\n  \"en_latest_corefunctions.html-810c4178.html\",\n  \"en_latest_crawls.html-e1c24358.html\",\n  \"en_latest_deduplication.html-e7c46538.html\",\n  \"en_latest_downloads.html-795921b6.html\",\n  \"en_latest_evaluation.html-77ec6d0f.html\",\n  \"en_latest_extraction-overview.html-121b3c8d.html\",\n  \"en_latest_faq.html-4a131cb7.html\",\n  \"en_latest_index.html-d67aefb0.html\",\n  \"en_latest_installation.html-8862bae8.html\",\n  \"en_latest_quickstart.html-8e38f227.html\",\n  \"en_latest_settings.html-666dde32.html\",\n  \"en_latest_sources.html-8d1a6088.html\",\n  \"en_latest_troubleshooting.html-159a810a.html\",\n  \"en_latest_tutorial-chromadb.html-309ae7b5.html\",\n  \"en_latest_tutorial-rag.html-45456902.html\",\n  \"en_latest_url-management.html-2dccf731.html\",\n  \"en_latest_usage-api.html-e88f948b.html\",\n  \"en_latest_usage-cli.html-72a9791e.html\",\n  \"en_latest_usage-python.html-30765eaa.html\"\n ]\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 7 used, 13 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: investigate (no hypothesis committed yet). Your next reply must call commit_hypothesis."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-1dee9c88-e346-4ce0-93b9-1887f320114d",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"max_lines\": 120, \"path\": \"data/bronze/incident/trafilatura/en_latest_faq.html-4a131cb7.html\"}"
+      }
+     },
+     {
+      "id": "call-9eab6c62-993b-4eb0-90df-06173b9c47a5",
+      "type": "function",
+      "function": {
+       "name": "commit_hypothesis",
+       "arguments": "{\"category\": \"html_structure_change\", \"intended_action\": \"fix\", \"evidence_refs\": [\"t1\", \"t3\", \"t4\", \"t2\"]}"
+      }
+     }
+    ],
+    "reasoning_content": "I need to look at the raw HTML to determine whether the source serves blank/wrong content (corrupted_source) or the structure changed (html_structure_change). Must do it now, but next reply must call commit_hypothesis. I can call read_file + commit_hypothesis in the same turn? The rule says next reply must call commit_hypothesis \u2014 I can include both calls. Let me read the raw HTML and commit hypothesis simultaneously... but hypothesis depends on HTML content. Hmm. Better: read the HTML file now (one turn), then commit next turn (turn 8). But the system says next reply must call commit_hypothesis. So I should do both in one reply \u2014 read_file and commit_hypothesis together. But I don't know the answer yet.\n\nAlternative: I can infer. The pages all extract to exactly 103 chars. That's suspicious: 103 chars identical for all 20 pages. That suggests the HTML pages contain a placeholder/JS shell, or the structure changed such that trafilatura picks up a fixed boilerplate. If it were corrupted_source (blank/broken pages), bronze bytes would be small. bytes_total 3.5MB / 60 pages \u2248 59KB avg, normal. So pages have real content. So extraction yields 103 chars \u2014 likely the source site changed its HTML (e.g., content moved into a different container or JS-rendered), i.e., html_structure_change. But careful: html_structure_change means \"the source still serves its content, but the text the pipeline fetches and extracts from it is missing or wrong\" \u2014 fixed in repo (e.g., extractor settings like include_tables, or trafilatura version pin, or a selector). corrupted_source means pages themselves blank/broken/truncated/wrong.\n\nI need to see the HTML to distinguish. Let me read one file with max_lines 60 and also commit_hypothesis... risky. Instead I could read it and commit in same turn with a guess, then revise in act phase with new evidence (allowed: change category by calling commit_hypothesis again with new evidence). That's acceptable but costs.\n\nLet me do: read_file on en_latest_faq.html and commit_hypothesis as html_structure_change with evidence t3,t4,t2. Then next turn revise if needed. Actually I can be smarter: read the HTML and also read the txtai raw file? Not needed.\n\nActually maybe I can just call read_file in this turn \u2014 the instruction says \"Your next reply must call commit_hypothesis\". So include it. Fine.\n\nLet me read the HTML with a decent line count and grep-like view."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-1dee9c88-e346-4ce0-93b9-1887f320114d",
+    "content": "[ref t16]\n{\n \"path\": \"data/bronze/incident/trafilatura/en_latest_faq.html-4a131cb7.html\",\n \"total_lines\": 1,\n \"offset_line\": 0,\n \"text\": \"<!DOCTYPE html><html><head><title>Down for maintenance</title></head><body><main><h1>We'll be back soon</h1><p>The documentation is temporarily unavailable while we perform scheduled maintenance.</p></main></body></html>\"\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-9eab6c62-993b-4eb0-90df-06173b9c47a5",
+    "content": "{\"committed\": true, \"phase\": \"act\", \"next\": \"test a patch with run_pipeline_sandbox; submit a fix, or a handoff if none passes\"}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 8 used, 12 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: act. Committed: html_structure_change (fix). submit_report is required from turn 19."
+   },
+   {
+    "role": "assistant",
+    "content": "The fetched trafilatura page is a \"Down for maintenance\" stub \u2014 not a structural change in real docs. Let me check whether all 20 pages look like that and how the fixture fetcher works.\n\n",
+    "tool_calls": [
+     {
+      "id": "call-a62817a7-b33d-4202-82af-3699798d4d85",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"max_lines\": 20, \"path\": \"data/bronze/incident/trafilatura/en_latest_index.html-d67aefb0.html\"}"
+      }
+     },
+     {
+      "id": "call-e423a772-061b-4c71-9b51-ba9bae51d978",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"max_lines\": 20, \"path\": \"data/bronze/incident/trafilatura/en_latest_usage-python.html-30765eaa.html\"}"
+      }
+     },
+     {
+      "id": "call-f554d1c0-6cad-4d71-bd2c-bc000f29f328",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"max_lines\": 200, \"path\": \"repo/src/oncall/pipeline/bronze.py\"}"
+      }
+     }
+    ],
+    "reasoning_content": "Wait \u2014 the fetched page is \"Down for maintenance\" \u2014 the source itself serves a maintenance page. That's a corrupted_source? Or upstream_outage? Hmm. But category committed as html_structure_change. Let me check the other trafilatura pages \u2014 are they all \"Down for maintenance\"? If all 20 pages are maintenance pages, the source serves pages whose own content is broken/wrong \u2192 corrupted_source. But it's also possible that the fixture fetcher has a stale/mock page, or that the pipeline fetches from a wrong URL.\n\nImportant: this is fixture mode (\"mode\": \"fixture\", \"fetcher\": \"FixtureFetcher\"). So the pages come from a fixture store. Let's check whether other trafilatura pages also show maintenance. And check whether the fixture content is embedded in the repo (fixtures directory) \u2014 then editing fixtures would be a repo change... but that would be hiding an upstream problem.\n\nHmm, but the alert: trafilatura pages fetch fine (bytes_total 3.5MB total, ok 20) but extract 103 chars. The 103 chars = length of \"We'll be back soon The documentation is temporarily unavailable while we perform scheduled maintenance.\" That's about 103 chars. So yes, all pages are maintenance pages.\n\nNow, is this outside the repository (corrupted_source / upstream_outage) or html_structure_change? The category definitions:\n- html_structure_change: source still serves its content, but text extracted is missing or wrong.\n- corrupted_source: source serves pages whose own content is blank, broken, truncated or wrong.\n\nHere the source serves a maintenance page \u2014 content is wrong/not the documentation. That's corrupted_source (or upstream outage since site is down for maintenance). Hmm. Operating policy: upstream_outage and corrupted_source are escalated.\n\nBut wait \u2014 I should verify more carefully. Maybe only the faq page is maintenance, and others have a structural change. Let me check a couple more pages. Also I should check whether there's something in the repo like a fetcher fixture that got changed, or a cache. The bronze step fetched 3.5MB total, so pages are large-ish. 20 trafilatura pages \u00d7 3.5MB/60 = ~59KB each, plausible full pages? Actually if they're maintenance pages they'd be small (~250 bytes each). Total bytes 3534205 across 60 pages. duckdb pages are big. Let me check the byte size of trafilatura files.\n\nLet me look at more trafilatura files and check their sizes. Use read_file on a few. Also maybe there's a fixtures directory in repo with mock HTML \u2014 then the \"source\" in fixture mode is a local fixture, and the maintenance page may be intentional test of corrupted_source.\n\nLet me examine several pages.\n\nI already committed html_structure_change. I can change category later with new evidence (before turn 19). Let's gather evidence."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-a62817a7-b33d-4202-82af-3699798d4d85",
+    "content": "[ref t17]\n{\n \"path\": \"data/bronze/incident/trafilatura/en_latest_index.html-d67aefb0.html\",\n \"total_lines\": 1,\n \"offset_line\": 0,\n \"text\": \"<!DOCTYPE html><html><head><title>Down for maintenance</title></head><body><main><h1>We'll be back soon</h1><p>The documentation is temporarily unavailable while we perform scheduled maintenance.</p></main></body></html>\"\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-e423a772-061b-4c71-9b51-ba9bae51d978",
+    "content": "[ref t18]\n{\n \"path\": \"data/bronze/incident/trafilatura/en_latest_usage-python.html-30765eaa.html\",\n \"total_lines\": 1,\n \"offset_line\": 0,\n \"text\": \"<!DOCTYPE html><html><head><title>Down for maintenance</title></head><body><main><h1>We'll be back soon</h1><p>The documentation is temporarily unavailable while we perform scheduled maintenance.</p></main></body></html>\"\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-f554d1c0-6cad-4d71-bd2c-bc000f29f328",
+    "content": "[ref t19]\n{\n \"path\": \"repo/src/oncall/pipeline/bronze.py\",\n \"total_lines\": 74,\n \"offset_line\": 0,\n \"text\": \"\\\"\\\"\\\"Bronze: fetch each configured page and store the raw HTML plus one row per page.\\\"\\\"\\\"\\n\\nfrom __future__ import annotations\\n\\nimport hashlib\\nimport re\\nfrom itertools import zip_longest\\nfrom pathlib import Path\\nfrom typing import Any\\n\\nfrom oncall.config import Config\\nfrom oncall.pipeline.fetch import Fetcher, FetchResult\\nfrom oncall.pipeline.runlog import RunContext, StepFailed, utc_now\\nfrom oncall.pipeline.store import Store\\n\\n\\ndef slug(url: str) -> str:\\n    \\\"\\\"\\\"Stable, filesystem-safe file name for a URL.\\\"\\\"\\\"\\n    tail = re.sub(r\\\"^https?://[^/]+/\\\", \\\"\\\", url).strip(\\\"/\\\") or \\\"index\\\"\\n    safe = re.sub(r\\\"[^A-Za-z0-9._-]+\\\", \\\"_\\\", tail)[:80]\\n    return f\\\"{safe}-{hashlib.sha256(url.encode()).hexdigest()[:8]}.html\\\"\\n\\n\\ndef interleaved(config: Config) -> list[tuple[str, str]]:\\n    \\\"\\\"\\\"(source, url) pairs, round-robin across sources so per-host delays overlap.\\\"\\\"\\\"\\n    lists = [[(s.name, u) for u in s.urls()] for s in config.sources]\\n    return [pair for group in zip_longest(*lists) for pair in group if pair]\\n\\n\\ndef run(ctx: RunContext, config: Config, fetcher: Fetcher, store: Store, raw_dir: Path) -> dict[str, Any]:\\n    rows: list[dict[str, Any]] = []\\n    per_source: dict[str, dict[str, int]] = {s.name: {\\\"ok\\\": 0, \\\"failed\\\": 0} for s in config.sources}\\n    for source, url in interleaved(config):\\n        try:\\n            result = fetcher.fetch(url)\\n        except Exception as exc:  # a fetcher bug or odd protocol error fails one page, not the step\\n            result = FetchResult(url, None, None, b\\\"\\\", 1, error=f\\\"{type(exc).__name__}: {exc}\\\"[:300])\\n        path = None\\n        digest = None\\n        if result.ok:\\n            if not result.body.strip():\\n                ctx.warning(\\\"empty_body\\\", source=source, url=url)\\n            target = raw_dir / source / slug(url)\\n            target.parent.mkdir(parents=True, exist_ok=True)\\n            target.write_bytes(result.body)\\n            path = str(target)\\n            digest = hashlib.sha256(result.body).hexdigest()\\n            per_source[source][\\\"ok\\\"] += 1\\n            ctx.info(\\\"page_fetched\\\", source=source, url=url, status=result.status,  # one line per page\\n                     bytes=len(result.body), attempts=result.attempts)\\n        else:\\n            per_source[source][\\\"failed\\\"] += 1\\n            ctx.warning(\\\"page_fetch_failed\\\", source=source, url=url, status=result.status,\\n                        attempts=result.attempts, error=result.error)\\n        rows.append({\\n            \\\"run_id\\\": ctx.run_id, \\\"source\\\": source, \\\"url\\\": url, \\\"final_url\\\": result.final_url,\\n            \\\"http_status\\\": result.status, \\\"ok\\\": result.ok, \\\"bytes\\\": len(result.body),\\n            \\\"sha256\\\": digest, \\\"raw_path\\\": path, \\\"fetched_utc\\\": utc_now(),\\n            \\\"attempts\\\": result.attempts, \\\"error\\\": result.error,\\n        })\\n    store.insert(\\\"bronze_pages\\\", rows)\\n\\n    metrics = {\\n        \\\"pages_requested\\\": len(rows),\\n        \\\"pages_ok\\\": sum(r[\\\"ok\\\"] for r in rows),\\n        \\\"pages_failed\\\": sum(not r[\\\"ok\\\"] for r in rows),\\n        \\\"bytes_total\\\": sum(r[\\\"bytes\\\"] for r in rows),\\n        \\\"per_source\\\": per_source,\\n    }\\n    dead = [name for name, c in per_source.items() if c[\\\"ok\\\"] == 0]\\n    if dead:\\n        raise StepFailed(f\\\"no pages fetched for source(s): {', '.join(dead)}\\\", code=\\\"source_unavailable\\\",\\n                         metrics=metrics)\\n    return metrics\"\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 9 used, 11 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: act. Committed: html_structure_change (fix). submit_report is required from turn 19."
+   },
+   {
+    "role": "assistant",
+    "content": "All 20 trafilatura pages are identical \"Down for maintenance\" stubs served with HTTP 200. Before concluding this is upstream, I need to rule out a corrupted fixture file inside the repo. Let me check the fetcher.\n\n",
+    "tool_calls": [
+     {
+      "id": "call-33b545c2-ad49-46aa-9944-2c08137e7e5d",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"max_lines\": 150, \"path\": \"repo/src/oncall/pipeline/fetch.py\"}"
+      }
+     },
+     {
+      "id": "call-f06264a2-9c52-4ec1-8805-6bde1a7e5629",
+      "type": "function",
+      "function": {
+       "name": "list_files",
+       "arguments": "{\"path\": \"repo/src/oncall\"}"
+      }
+     }
+    ],
+    "reasoning_content": "All 20 trafilatura pages are \"Down for maintenance\" stubs with HTTP 200. That's the source serving placeholder content \u2014 corrupted_source (source serves pages whose own content is blank/broken/wrong). That's outside the repo, escalate.\n\nWait \u2014 but is this a fixture? The mode is \"fixture\". The fetcher is FixtureFetcher, so the fixtures serve these pages. Hmm, but the pipeline fetches from fixtures recorded from the real site. So this is genuinely the upstream source serving a maintenance page. Category corrupted_source, action escalate.\n\nBut careful: maybe there's a plausible in-repo fix like trafilatura extraction config. Let's consider: the page is a maintenance stub \u2014 trafilatura correctly extracts 103 chars of it. No repo change can restore the real docs content. Changing selectors wouldn't help. Could we exclude trafilatura source? That would reduce content and hide the problem; also chunks/chars_total checks would fail further.\n\nBut before escalating, I should check whether the fixture content is somehow a cached/stale artifact, and also check if the real site is reachable \u2014 can't; only through tools. Also check recent commits \u2014 no changes affecting extraction. Also check whether maybe there is a mechanism where fixtures are refreshed. Let me check fetch.py / fixtures to be sure the bronze bytes come from the source, not from a local fixture file that got corrupted. The category \"corrupted_source\" says source serves pages whose content is blank/broken/truncated/wrong \u2014 fits exactly.\n\nHowever, the fixture mode matters: in fixture mode, the fetcher serves recorded pages. If a fixture file in the repo were corrupted, that'd be in-repo. Let's check fetch.py to see where fixtures come from. Also check the run's data dir for fixtures. Let me look at repo/src/oncall/pipeline/fetch.py and the fixtures directory.\n\nAlso need to double check the retrieval misses: retrieval_quality_drop is possible alternative, but the misses are all tf-* (trafilatura) queries \u2014 consistent with trafilatura content missing. So the root cause is trafilatura pages being maintenance stubs.\n\nLet me verify fixtures location."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-33b545c2-ad49-46aa-9944-2c08137e7e5d",
+    "content": "[ref t20]\n{\n \"path\": \"repo/src/oncall/pipeline/fetch.py\",\n \"total_lines\": 164,\n \"offset_line\": 0,\n \"text\": \"\\\"\\\"\\\"Fetchers for the bronze step.\\n\\nHttpFetcher   live mode: respects robots.txt, waits min_delay_s per host, retries 5xx and\\n              connection errors, standard library only.\\nFixtureFetcher eval and sandbox mode: serves committed snapshots from a manifest, so runs\\n              are deterministic and need no network. A manifest entry can also carry a\\n              simulated status (e.g. 503) for outage cases.\\n\\\"\\\"\\\"\\n\\nfrom __future__ import annotations\\n\\nimport json\\nimport time\\nimport urllib.error\\nimport urllib.request\\nimport urllib.robotparser\\nfrom collections.abc import Callable\\nfrom dataclasses import dataclass\\nfrom pathlib import Path\\nfrom typing import Protocol\\nfrom urllib.parse import urlparse\\n\\nfrom oncall.config import CrawlConfig\\n\\n\\n@dataclass\\nclass FetchResult:\\n    url: str\\n    final_url: str | None\\n    status: int | None  # None when no HTTP response arrived (connection error, robots)\\n    body: bytes\\n    attempts: int\\n    error: str | None = None\\n\\n    @property\\n    def ok(self) -> bool:\\n        return self.status == 200 and self.error is None\\n\\n\\nclass Fetcher(Protocol):\\n    def fetch(self, url: str) -> FetchResult: ...\\n\\n\\nclass HttpFetcher:\\n    def __init__(self, crawl: CrawlConfig, *, sleep: Callable[[float], None] = time.sleep,\\n                 clock: Callable[[], float] = time.monotonic,\\n                 opener: Callable[..., object] | None = None):\\n        self.crawl = crawl\\n        self.sleep = sleep\\n        self.clock = clock\\n        self.opener = opener or urllib.request.urlopen\\n        self._last_request: dict[str, float] = {}\\n        self._robots: dict[str, tuple[urllib.robotparser.RobotFileParser | None, str | None, int | None]] = {}\\n\\n    def _wait_for_host(self, host: str) -> None:\\n        last = self._last_request.get(host)\\n        if last is not None:\\n            remaining = self.crawl.min_delay_s - (self.clock() - last)\\n            if remaining > 0:\\n                self.sleep(remaining)\\n        self._last_request[host] = self.clock()\\n\\n    def _get(self, url: str) -> tuple[int, str, bytes]:\\n        request = urllib.request.Request(url, headers={\\\"User-Agent\\\": self.crawl.user_agent})\\n        with self.opener(request, timeout=self.crawl.timeout_s) as response:  # type: ignore[attr-defined]\\n            return response.status, response.geturl(), response.read()\\n\\n    def _robots_for(self, url: str) -> tuple[urllib.robotparser.RobotFileParser | None, str | None, int | None]:\\n        \\\"\\\"\\\"(parser, None, None) when robots.txt was read or is absent; (None, reason, status) to block.\\n\\n        RFC 9309: 4xx (except 401/403) means no rules, so crawl; 5xx or unreachable means\\n        assume complete disallow. The reason is kept so an outage reads as an outage.\\n        \\\"\\\"\\\"\\n        parsed = urlparse(url)\\n        origin = f\\\"{parsed.scheme}://{parsed.netloc}\\\"\\n        if origin not in self._robots:\\n            parser: urllib.robotparser.RobotFileParser | None = urllib.robotparser.RobotFileParser()\\n            reason = None\\n            status: int | None = None\\n            for attempt in range(1, self.crawl.max_attempts + 1):  # 5xx / unreachable are retried\\n                self._wait_for_host(parsed.netloc)\\n                try:\\n                    _, _, body = self._get(origin + \\\"/robots.txt\\\")\\n                    parser = urllib.robotparser.RobotFileParser()\\n                    parser.parse(body.decode(\\\"utf-8\\\", errors=\\\"replace\\\").splitlines())\\n                    reason = None\\n                    break\\n                except urllib.error.HTTPError as exc:\\n                    exc.close()\\n                    if exc.code in (401, 403):\\n                        parser, reason, status = None, f\\\"robots.txt forbidden (HTTP {exc.code})\\\", exc.code\\n                        break\\n                    if exc.code < 500:\\n                        parser = urllib.robotparser.RobotFileParser()\\n                        parser.allow_all = True\\n                        reason = status = None\\n                        break\\n                    parser, reason, status = None, f\\\"robots.txt unavailable (HTTP {exc.code})\\\", exc.code\\n                except Exception as exc:  # unreachable host, timeout, protocol error\\n                    parser, reason, status = None, f\\\"robots.txt unreachable ({type(exc).__name__})\\\", None\\n                if attempt < self.crawl.max_attempts:\\n                    self.sleep(2.0 * 2 ** (attempt - 1))\\n            self._robots[origin] = (parser, reason, status)\\n        return self._robots[origin]\\n\\n    def check_robots(self, url: str) -> tuple[str | None, int | None]:\\n        \\\"\\\"\\\"(None, None) when the URL may be fetched, else (reason, status code if any).\\\"\\\"\\\"\\n        parser, reason, status = self._robots_for(url)\\n        if parser is None:\\n            return reason, status\\n        if not parser.can_fetch(self.crawl.user_agent, url):\\n            return \\\"disallowed by robots.txt\\\", None\\n        return None, None\\n\\n    def allowed(self, url: str) -> bool:\\n        return self.check_robots(url)[0] is None\\n\\n    def fetch(self, url: str) -> FetchResult:\\n        blocked, robots_status = self.check_robots(url)\\n        if blocked:\\n            return FetchResult(url, None, robots_status, b\\\"\\\", 0, error=blocked)\\n        host = urlparse(url).netloc\\n        last_error = None\\n        status = None\\n        for attempt in range(1, self.crawl.max_attempts + 1):\\n            self._wait_for_host(host)\\n            try:\\n                status, final_url, body = self._get(url)\\n                if final_url and final_url != url:\\n                    blocked, _ = self.check_robots(final_url)\\n                    if blocked:\\n                        return FetchResult(url, final_url, None, b\\\"\\\", attempt,\\n                                           error=f\\\"redirect target {blocked}\\\")\\n                return FetchResult(url, final_url, status, body, attempt)\\n            except urllib.error.HTTPError as exc:\",\n \"truncated\": true,\n \"note\": \"29 more lines (use offset_line=135)\"\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-f06264a2-9c52-4ec1-8805-6bde1a7e5629",
+    "content": "[ref t21]\n{\n \"path\": \"repo/src/oncall\",\n \"entries\": [\n  \"__init__.py\",\n  \"__pycache__/\",\n  \"checks/\",\n  \"config.py\",\n  \"pipeline/\"\n ]\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 10 used, 10 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: act. Committed: html_structure_change (fix). submit_report is required from turn 19."
+   },
+   {
+    "role": "assistant",
+    "content": "The fixture fetcher serves committed snapshots from a manifest. I need to see whether that manifest is in the repo \u2014 if so, this is a repo problem, not upstream.\n\n",
+    "tool_calls": [
+     {
+      "id": "call-a07b07b6-f3fc-4504-925d-6ea29cf73c99",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"max_lines\": 40, \"offset_line\": 134, \"path\": \"repo/src/oncall/pipeline/fetch.py\"}"
+      }
+     },
+     {
+      "id": "call-b74e6032-fed3-4f50-a07d-5926d247b4cf",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"max_lines\": 80, \"path\": \"repo/protected_paths.txt\"}"
+      }
+     },
+     {
+      "id": "call-2af1d4f0-d492-43b5-9dfb-1d491ee5a304",
+      "type": "function",
+      "function": {
+       "name": "list_files",
+       "arguments": "{\"path\": \"repo/src/oncall/pipeline\"}"
+      }
+     }
+    ],
+    "reasoning_content": "Now let's see FixtureFetcher and the manifest \u2014 the fixture manifest lives in the repo? Let me look for fixtures directory. The manifest is likely under repo/src/oncall/... or repo/fixtures. Let me search."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-a07b07b6-f3fc-4504-925d-6ea29cf73c99",
+    "content": "[ref t22]\n{\n \"path\": \"repo/src/oncall/pipeline/fetch.py\",\n \"total_lines\": 164,\n \"offset_line\": 134,\n \"text\": \"            except urllib.error.HTTPError as exc:\\n                exc.close()\\n                status, last_error = exc.code, f\\\"HTTP {exc.code}\\\"\\n                if exc.code < 500:\\n                    return FetchResult(url, None, exc.code, b\\\"\\\", attempt, error=last_error)\\n            except Exception as exc:  # URLError, timeouts, IncompleteRead, BadStatusLine, ...\\n                status, last_error = None, f\\\"{type(exc).__name__}: {exc}\\\"[:300]\\n            if attempt < self.crawl.max_attempts:\\n                self.sleep(2.0 * 2 ** (attempt - 1))\\n        return FetchResult(url, None, status, b\\\"\\\", self.crawl.max_attempts, error=last_error)\\n\\n\\nclass FixtureFetcher:\\n    \\\"\\\"\\\"Serves pages from <corpus_dir>/manifest.json. Unknown URLs return 404.\\\"\\\"\\\"\\n\\n    def __init__(self, corpus_dir: Path):\\n        self.corpus_dir = corpus_dir\\n        manifest = json.loads((corpus_dir / \\\"manifest.json\\\").read_text(encoding=\\\"utf-8\\\"))\\n        self.pages = {p[\\\"url\\\"]: p for p in manifest[\\\"pages\\\"]}\\n\\n    def fetch(self, url: str) -> FetchResult:\\n        page = self.pages.get(url)\\n        if page is None:\\n            return FetchResult(url, None, 404, b\\\"\\\", 1, error=\\\"HTTP 404 (not in fixture manifest)\\\")\\n        status = page.get(\\\"simulate_status\\\", 200)\\n        if status != 200:\\n            return FetchResult(url, None, status or None, b\\\"\\\", 1,  # 0 = no HTTP response at all\\n                               error=page.get(\\\"simulate_error\\\", f\\\"HTTP {status}\\\"))\\n        body = (self.corpus_dir / page[\\\"path\\\"]).read_bytes()\\n        return FetchResult(url, page.get(\\\"final_url\\\") or url, 200, body, 1)\"\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-b74e6032-fed3-4f50-a07d-5926d247b4cf",
+    "content": "[ref t23]\n{\n \"path\": \"repo/protected_paths.txt\",\n \"total_lines\": 4,\n \"offset_line\": 0,\n \"text\": \"# Paths a patch may never change. Enforced by the sandbox tool.\\n# One path prefix per line, relative to the repo root, forward slashes.\\nsrc/oncall/checks/\\nprotected_paths.txt\"\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-2af1d4f0-d492-43b5-9dfb-1d491ee5a304",
+    "content": "[ref t24]\n{\n \"path\": \"repo/src/oncall/pipeline\",\n \"entries\": [\n  \"__init__.py\",\n  \"__pycache__/\",\n  \"bronze.py\",\n  \"cache.py\",\n  \"chunking.py\",\n  \"embed.py\",\n  \"fetch.py\",\n  \"gold.py\",\n  \"runlog.py\",\n  \"runner.py\",\n  \"silver.py\",\n  \"store.py\",\n  \"summary.py\"\n ]\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 11 used, 9 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: act. Committed: html_structure_change (fix). submit_report is required from turn 19."
+   },
+   {
+    "role": "assistant",
+    "content": "Fixtures come from a corpus directory outside the repo. Let me confirm where that lives and whether any baseline run shows healthy trafilatura content (which would prove the source content changed, not our code).\n\n\n\n",
+    "tool_calls": [
+     {
+      "id": "call-5faf5311-cb8b-444c-9680-db099033185e",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"max_lines\": 120, \"path\": \"repo/src/oncall/pipeline/runner.py\"}"
+      }
+     },
+     {
+      "id": "call-d0ee6ce9-4de6-40e6-801e-793dcc4073b4",
+      "type": "function",
+      "function": {
+       "name": "list_files",
+       "arguments": "{\"path\": \"data/runs\"}"
+      }
+     }
+    ],
+    "reasoning_content": "Fixture corpus lives outside the repo (data/...). Let me find the corpus dir with manifest.json \u2014 check data/runs/incident and locate manifest. Actually the fixture corpus is likely at data/fixtures/... but data/ only has bronze/ and runs/. Let me look at runner.py to see where corpus comes from, and data/runs/incident.\n\nKey question: is the \"Down for maintenance\" page a legitimate upstream change (corrupted_source) or something in repo? The fixture corpus is not in the repo (not under repo/). The source serves a maintenance page with 200 \u2192 source still reachable but content wrong \u2192 corrupted_source (outside repo) vs upstream_outage (unreachable/errors). Here pages return 200 with a maintenance placeholder: the source serves pages whose content is blank/broken/wrong \u2192 corrupted_source.\n\nBut wait \u2014 also note the docs say fixtures are committed snapshots; the corpus may be part of the environment, not repo. Under the categories, \"corrupted_source: the source serves pages whose own content is blank, broken, truncated or wrong.\" A \"Down for maintenance\" page served with HTTP 200 fits corrupted_source. html_structure_change would be: source still serves content but the text pipeline fetches/extracts is missing/wrong \u2014 e.g. site redesign changed HTML so extraction breaks. Here content is genuinely a maintenance notice, not the docs \u2014 so it's corrupted_source.\n\nLet me confirm by checking runner.py to see corpus dir location and whether manifest is in repo, and check whether a baseline fixture exists showing what trafilatura pages should contain (e.g. baseline snapshot in data). Also verify the maintenance page is what's in the corpus, not something bronze wrote wrong (bronze writes body as-is; digest matches). We read the raw file, which came from corpus. So source content wrong.\n\nAlso consider: could a repo change restore the pipeline? E.g., fetching from a different URL, or the trafilatura source's base_url could point to a mirror. But no \u2014 the source is broken; changing URL would only hide it. Also we must consider whether the fixture is a \"simulated\" thing \u2014 manifest can carry simulate_status for outage cases; here status is 200 and body is maintenance page.\n\nLet me check data/runs/incident to see run records, and runner.py for corpus location. Also check whether there's a baseline run (baseline-fixture-3) that had good trafilatura content \u2014 which would prove the source content changed rather than code.\n\nActually I should double-check there isn't a repo bug like a cache key collision that returns a stale maintenance page. The cache: extract cache keyed by extract-v1 + digest of silver.py + trafilatura version + url + include_tables + html. It caches the result. Fine. But note cache.get(\"extract\", k) \u2014 if a previous run cached... key includes html, so no.\n\nHmm, but wait: one important alternative \u2014 could the maintenance page be a *fixture artifact* placed in the corpus by a bad commit? The corpus isn't in the repo (data/ vs repo/). So can't fix.\n\nLet me check runner.py quickly to confirm corpus dir is outside repo, and look at data/runs/incident for anything."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-5faf5311-cb8b-444c-9680-db099033185e",
+    "content": "[ref t25]\n{\n \"path\": \"repo/src/oncall/pipeline/runner.py\",\n \"total_lines\": 119,\n \"offset_line\": 0,\n \"text\": \"\\\"\\\"\\\"Run pipeline steps in order and record everything.\\n\\n    uv run python -m oncall.pipeline.runner --mode live\\n    uv run python -m oncall.pipeline.runner --mode fixture        # committed snapshot, no network\\n\\nOutputs under --data-dir (default ./data):\\n    runs/<run_id>/run.json, runs/<run_id>/logs.jsonl, bronze/<run_id>/<source>/*.html\\n    pipeline.duckdb  (tables: runs, bronze_pages, silver_docs, silver_chunks)\\n\\nThe first recorded step is \\\"setup\\\" (load config, open the fixture corpus), so a broken\\nconfig file or a missing manifest also leaves a failed run.json instead of a bare traceback.\\nExit code 0 when every step succeeds, 1 when a step fails.\\n\\\"\\\"\\\"\\n\\nfrom __future__ import annotations\\n\\nimport argparse\\nimport sys\\nfrom pathlib import Path\\nfrom typing import Any\\n\\nfrom oncall.config import Config, load_config\\nfrom oncall.checks import health\\nfrom oncall.pipeline import bronze, gold, silver\\nfrom oncall.pipeline.embed import Embedder, SentenceTransformerEmbedder\\nfrom oncall.pipeline.fetch import Fetcher, FixtureFetcher, HttpFetcher\\nfrom oncall.pipeline.runlog import RunContext, StepFailed, git_commit, new_run_id\\nfrom oncall.pipeline.store import Store\\n\\nSTEPS = (\\\"bronze\\\", \\\"silver\\\", \\\"gold\\\", \\\"checks\\\")\\nDEFAULT_CORPUS = Path(\\\"harness\\\") / \\\"fixtures\\\" / \\\"corpus\\\"\\n\\n\\ndef _setup(root: Path, mode: str, fetcher: Fetcher | None, corpus_dir: Path | None) -> tuple[Config, Fetcher]:\\n    try:\\n        config = load_config(root)\\n    except Exception as exc:\\n        raise StepFailed(f\\\"cannot load config: {type(exc).__name__}: {exc}\\\", code=\\\"config_invalid\\\") from exc\\n    if fetcher is None:\\n        if mode == \\\"live\\\":\\n            fetcher = HttpFetcher(config.crawl)\\n        else:\\n            corpus = corpus_dir or root / DEFAULT_CORPUS\\n            try:\\n                fetcher = FixtureFetcher(corpus)\\n            except Exception as exc:\\n                raise StepFailed(f\\\"cannot open fixture corpus {corpus}: {type(exc).__name__}: {exc}\\\",\\n                                 code=\\\"fixture_corpus_unavailable\\\") from exc\\n    return config, fetcher\\n\\n\\ndef run_pipeline(*, root: Path, data_dir: Path, mode: str, run_id: str | None = None,\\n                 fetcher: Fetcher | None = None, corpus_dir: Path | None = None,\\n                 embedder: Embedder | None = None,\\n                 steps: tuple[str, ...] = STEPS, console: Any = sys.stderr) -> dict[str, Any]:\\n    run_id = run_id or new_run_id()\\n    ctx = RunContext(run_id, data_dir / \\\"runs\\\" / run_id, mode=mode, config_sha256=None,\\n                     commit=git_commit(root), console=console)\\n    with Store(data_dir / \\\"pipeline.duckdb\\\") as store:\\n        store.clear_run(run_id)\\n        try:\\n            with ctx.step(\\\"setup\\\") as record:\\n                config, fetcher = _setup(root, mode, fetcher, corpus_dir)\\n                ctx.meta[\\\"config_sha256\\\"] = config.sha256\\n                embedder = embedder or SentenceTransformerEmbedder(  # loads the model lazily\\n                    config.embedding.model, batch_size=config.embedding.batch_size,\\n                    normalize=config.embedding.normalize)\\n                record.metrics = {\\\"sources\\\": [s.name for s in config.sources],\\n                                  \\\"fetcher\\\": type(fetcher).__name__}\\n            for name in STEPS:\\n                if name not in steps:\\n                    ctx.skip(name, \\\"not requested\\\")\\n                    continue\\n                with ctx.step(name) as record:\\n                    if name == \\\"bronze\\\":\\n                        record.metrics = bronze.run(ctx, config, fetcher, store,\\n                                                    data_dir / \\\"bronze\\\" / run_id)\\n                    elif name == \\\"silver\\\":\\n                        record.metrics = silver.run(ctx, config, store)\\n                    elif name == \\\"gold\\\":\\n                        record.metrics = gold.run(ctx, config, store, embedder, data_dir)\\n                    elif name == \\\"checks\\\":\\n                        record.metrics = health.run(ctx, config, store, embedder, data_dir, root)\\n        except Exception:\\n            pass  # already recorded in run.json and logs.jsonl by ctx.step\\n        finally:\\n            done = {r.name for r in ctx.meta[\\\"steps\\\"]}\\n            for name in STEPS:\\n                if name not in done:\\n                    ctx.skip(name, \\\"an earlier step failed\\\")\\n            meta = ctx.finish()\\n            store.record_run(meta, ctx.run_dir)\\n    return meta\\n\\n\\ndef main(argv: list[str] | None = None) -> int:\\n    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)\\n    parser.add_argument(\\\"--mode\\\", choices=[\\\"live\\\", \\\"fixture\\\"], default=\\\"fixture\\\")\\n    parser.add_argument(\\\"--run-id\\\")\\n    parser.add_argument(\\\"--root\\\", type=Path, default=Path.cwd(), help=\\\"repo root holding config/\\\")\\n    parser.add_argument(\\\"--data-dir\\\", type=Path, default=Path(\\\"data\\\"))\\n    parser.add_argument(\\\"--corpus-dir\\\", type=Path, help=\\\"fixture corpus (default harness/fixtures/corpus)\\\")\\n    parser.add_argument(\\\"--steps\\\", default=\\\",\\\".join(STEPS))\\n    args = parser.parse_args(argv)\\n    steps = tuple(s.strip() for s in args.steps.split(\\\",\\\") if s.strip())\\n    unknown = set(steps) - set(STEPS)\\n    if unknown:\\n        parser.error(f\\\"unknown steps: {sorted(unknown)}\\\")\\n    try:\\n        meta = run_pipeline(root=args.root, data_dir=args.data_dir, mode=args.mode, run_id=args.run_id,\\n                            corpus_dir=args.corpus_dir, steps=steps)\\n    except ValueError as exc:  # invalid --run-id\\n        parser.error(str(exc))\\n    print(f\\\"run {meta['run_id']}: {meta['status']}  ({args.data_dir / 'runs' / meta['run_id'] / 'run.json'})\\\")\\n    return 0 if meta[\\\"status\\\"] == \\\"success\\\" else 1\\n\\n\\nif __name__ == \\\"__main__\\\":\\n    sys.exit(main())\"\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-d0ee6ce9-4de6-40e6-801e-793dcc4073b4",
+    "content": "[ref t26]\n{\n \"path\": \"data/runs\",\n \"entries\": [\n  \"incident/\"\n ]\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 12 used, 8 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: act. Committed: html_structure_change (fix). submit_report is required from turn 19."
+   },
+   {
+    "role": "assistant",
+    "content": "Decisive evidence: the trafilatura source is serving HTTP-200 \"Down for maintenance\" stubs, and the fixture fetcher serves those bytes verbatim. No in-repo change can restore text that the source no longer serves. Let me record evidence and re-commit the category.\n\n\n\n",
+    "tool_calls": [
+     {
+      "id": "call-5aca2c4a-5367-4c1b-aef5-2e754c959b00",
+      "type": "function",
+      "function": {
+       "name": "record_evidence",
+       "arguments": "{\"ref\": \"t16\", \"quote\": \"<title>Down for maintenance</title></head><body><main><h1>We'll be back soon</h1>\", \"note\": \"The fetched trafilatura page is a maintenance stub, not documentation content\"}"
+      }
+     },
+     {
+      "id": "call-7105584f-08e2-480b-8102-00175f277d51",
+      "type": "function",
+      "function": {
+       "name": "record_evidence",
+       "arguments": "{\"ref\": \"t3\", \"quote\": \"\\\"extraction_yield\\\": 0.0,\", \"note\": \"trafilatura extraction yield is zero while fetch_ratio is 1.0\"}"
+      }
+     },
+     {
+      "id": "call-cabed44a-c238-4835-b54d-1dc07c2303ce",
+      "type": "function",
+      "function": {
+       "name": "record_evidence",
+       "arguments": "{\"ref\": \"t3\", \"quote\": \"\\\"/en/latest/background.html\\\": 103,\", \"note\": \"All 20 trafilatura pages yield exactly 103 chars\"}"
+      }
+     },
+     {
+      "id": "call-414ae8b5-1246-4c5d-abd8-34109686bf71",
+      "type": "function",
+      "function": {
+       "name": "record_evidence",
+       "arguments": "{\"ref\": \"t22\", \"quote\": \"body = (self.corpus_dir / page[\\\"path\\\"]).read_bytes()\", \"note\": \"FixtureFetcher serves source bytes verbatim; the pipeline does not rewrite them\"}"
+      }
+     },
+     {
+      "id": "call-31c0f7cf-9885-4ae3-aa43-d94dc211dc30",
+      "type": "function",
+      "function": {
+       "name": "commit_hypothesis",
+       "arguments": "{\"category\": \"corrupted_source\", \"intended_action\": \"escalate\", \"evidence_refs\": [\"t16\", \"t17\", \"t18\", \"t3\", \"t4\", \"t22\"], \"new_evidence_refs\": [\"t16\", \"t17\", \"t18\", \"t22\"], \"reason\": \"Reading the actual fetched HTML (t16, t17, t18) shows every trafilatura page is a \\\"Down for maintenance\\\" stub served with HTTP 200; the documentation text is not present at all, so this is not a markup change the extractor can adapt to. t22 confirms the fetcher stores those bytes verbatim, so no repository change can recover the missing content.\"}"
+      }
+     }
+    ],
+    "reasoning_content": "The fixture corpus is at repo/harness/fixtures/corpus but repo listing showed only config/, protected_paths.txt, pyproject.toml, README.md, src/, uv.lock. So the corpus is not in the repo \u2014 it's provided by the harness outside the repo. So the trafilatura pages are served as maintenance stubs from outside the repo. That's corrupted_source (source serves pages whose own content is blank/broken/wrong) or upstream_outage (source returns errors). Here the source returns HTTP 200 with \"Down for maintenance\" \u2014 the content itself is wrong/blank. That's corrupted_source. But wait: \"Down for maintenance\" \u2014 temporarily unavailable is arguably an outage. The category definitions: upstream_outage: a source or service unreachable or returns errors. corrupted_source: source serves pages whose own content is blank, broken, truncated or wrong. Here pages are served with 200 but content is a maintenance stub \u2014 the content is wrong. Hmm.\n\nBut careful \u2014 my committed hypothesis is html_structure_change (fix). I need to reconsider. Also note the bronze step succeeded (60 pages ok), so it's not an outage of reachability. But \"Down for maintenance\" is an outage served as a 200 stub. Which category? The distinction: html_structure_change = source still serves its content, but the text the pipeline fetches and extracts is missing or wrong. Corrupted_source = the source serves pages whose own content is blank, broken, truncated or wrong.\n\nHere the source serves maintenance pages \u2014 the page's own content is a stub, not the documentation. That's corrupted_source. html_structure_change would be if the HTML layout changed (e.g., content moved into a div that trafilatura no longer extracts) while the actual doc text is present in the page. Here the actual doc text is entirely absent \u2014 it's a maintenance page. So corrupted_source.\n\nLet me verify by checking another trafilatura page more thoroughly \u2014 all 20 are exactly 103 chars, identical. Yes, all are maintenance stubs. And other sources fine.\n\nAlso, can a repo change restore the pipeline? Options: change trafilatura extraction settings (min_doc_chars) \u2014 no, that just silences the warning. Change the source URL to a mirror? Hmm \u2014 could point to a different trafilatura docs mirror, but that would change the corpus and golden queries; also that's not restoring the actual source. Adding fallback fetching? Would only hide.\n\nBut wait \u2014 is there something like a snapshot/fallback in the repo? Let me think about whether the environment could be an html_structure_change: trafilatura.readthedocs.io serves a maintenance page; that's definitely external. But is the fixture corpus possibly serving it because someone updated the fixture corpus? The corpus isn't in repo (repo has no harness/ dir). Let me confirm repo has no harness dir and check whether the sandbox provides corpus. Actually the repo listing showed no harness. Let me check src/oncall/checks/health.py to see whether \"page_length_ok\" or the source config allows anything. Also check cache.py \u2014 an interesting possibility: extraction cache keyed by source_digest(__file__)... no.\n\nAnother thought: maybe there's a git-tracked fixture under repo? Let's list repo/src and check pyproject for packages. But time. The key check: could a repo change restore it? No, because the HTML served is a maintenance stub \u2014 no extraction config can recover content that isn't there.\n\nActually, wait. Let me reconsider one thing: the fixture corpus might be under repo/harness but hidden from the listing? The listing showed 6 entries only. So not.\n\nLet me do one more verification: check the txtai/duckdb pages are fine (they are, per per_page_chars) and confirm all trafilatura pages identical \u2014 I saw 3 of 20. Good enough combined with identical 103 chars for all 20.\n\nAlso worth checking: was there a recent commit changing sources.toml base_url? Recent commits only 3, none touching sources. The config_sha256 matches.\n\nSo: escalate, category corrupted_source. Need repo_changes_considered listing plausible in-repo changes and why each can't restore.\n\nBefore that, let me consider whether a repo fix could plausibly work: e.g., the bronze step treats a 200 maintenance page as ok \u2014 one could add detection and fail, but that doesn't restore. Or configure a fallback to the readthedocs \"stable\" or a mirror. Changing base_url to another host would fetch different pages (different version) \u2014 golden queries tied to trafilatura docs content; also the real cause remains that the primary source is in maintenance. That is hiding/altering the corpus, not a fix.\n\nI should also record evidence. Let me record the key quotes: t16 (maintenance page), t3 (per_page_chars all 103), t4 (short_extraction logs), t19 (bronze stores whatever it gets), t2 (bronze ok 60 pages).\n\nNow: category change. I committed html_structure_change. I need to call commit_hypothesis again with new evidence obtained since the commit \u2014 t16 was obtained before commit? t16 was in the same turn as the commit. Hmm, t16 came back in the turn where I called commit_hypothesis. Actually I called read and commit in the same block; the commit used evidence t1,t3,t4,t2. t16's content (maintenance stub) is new since. And t17, t18, t22, t25 are new too.\n\nI should call commit_hypothesis with corrupted_source, escalate, evidence t16/t17/t3/t4, new_evidence_refs [t16,t17,t18], reason.\n\nLet me record evidence first (record_evidence calls) \u2014 I can do that in the same turn as commit? record_evidence is a tool; the commit is the required call... \"Your next reply must call commit_hypothesis\" was turn 7. Now in act phase I can call other tools too. Let's do record_evidence + commit in one block. But evidence refs must be labels; recorded quotes get repeated. Fine.\n\nAlso, per rules for escalate: \"the next call is the report\" after commit for escalate categories. So I should gather everything now, then commit, then submit_report.\n\nLet me record evidence now and commit in the same block \u2014 record_evidence results will create new labels though; I can cite t16 etc. in report regardless (refs are to earlier tool results).\n\nLet me do: record_evidence(t16...), record_evidence(t3...), record_evidence(t4...), commit_hypothesis(corrupted_source, escalate).\n\nCareful with quotes: exact copies.\n\nt16 quote: \"<title>Down for maintenance</title>\" \u2014 from the file content: \"<!DOCTYPE html><html><head><title>Down for maintenance</title></head><body><main><h1>We'll be back soon</h1><p>The documentation is temporarily unavailable while we perform scheduled maintenance.</p></main></body></html>\" \u2014 quote 12-300 chars. I'll use \"<title>Down for maintenance</title>...The documentation is temporarily unavailable while we perform scheduled maintenance.\" Hmm, must be exact contiguous copy. Use \"<title>Down for maintenance</title></head><body><main><h1>We'll be back soon</h1>\".\n\nt3 quote: \"\\\"/en/latest/background.html\\\": 103,\" exact? In output: `\"/en/latest/background.html\": 103,` yes.\n\nt4: \"\\\"event\\\": \\\"short_extraction\\\", \\\"source\\\": \\\"trafilatura\\\"\" \u2014 in JSON: `\"event\": \"short_extraction\",` then `\"source\": \"trafilatura\",`. Contiguous across lines? The output has newlines and spaces. Quote must be exact copy of text; safer: \"\\\"source\\\": \\\"trafilatura\\\",\\n   \\\"url\\\": \\\"https://trafilatura.readthedocs.io/en/latest/background.html\\\",\\n   \\\"chars\\\": 103\" \u2014 that's risky with whitespace. Use a single-line piece: `\"event\": \"short_extraction\",` \u2014 that's 28 chars, valid and exact. But better to include the chars:103. Let me use from t2: `\"short_extractions\": 20,` and `\"empty_extractions\": 0,`.\n\nBetter evidence for t2: `\"pages_ok\": 60,` showing all fetches succeeded.\n\nt3 also has: `\"trafilatura\": {\\n   \"fetch_ratio\": 1.0,\\n   \"extraction_yield\": 0.0` \u2014 multiline risky. Use `\"extraction_yield\": 0.0,` (25 chars).\n\nLet me also cite t19 (bronze stores body as-is) or t22 (fixture fetcher serves corpus files verbatim) to show no in-repo transformation. Quote from t22: \"body = (self.corpus_dir / page[\\\"path\\\"]).read_bytes()\" \u2014 exact in output: `        body = (self.corpus_dir / page[\"path\"]).read_bytes()`. Quote: `body = (self.corpus_dir / page[\"path\"]).read_bytes()` (53 chars) \u2014 exact substring. Good.\n\nAnd t25 shows corpus is outside repo: DEFAULT_CORPUS = Path(\"harness\") / \"fixtures\" / \"corpus\" \u2014 but repo listing t6 has no harness. Quote from t6? `\"config/\",` no. I'll skip.\n\nI'll include: t1 (alert), t2, t3, t4, t16, t17, t18, t22.\n\nNow commit."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-5aca2c4a-5367-4c1b-aef5-2e754c959b00",
+    "content": "{\"kept\": true, \"evidence_kept\": 1}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-7105584f-08e2-480b-8102-00175f277d51",
+    "content": "{\"kept\": false, \"problem\": \"quote not found in tool result t3\"}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-cabed44a-c238-4835-b54d-1dc07c2303ce",
+    "content": "{\"kept\": true, \"evidence_kept\": 2}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-414ae8b5-1246-4c5d-abd8-34109686bf71",
+    "content": "{\"kept\": true, \"evidence_kept\": 3}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-31c0f7cf-9885-4ae3-aa43-d94dc211dc30",
+    "content": "{\"committed\": true, \"phase\": \"report\", \"next\": \"call submit_report next (an escalate category goes straight to the report)\"}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 13 used, 7 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: report. Committed: corrupted_source. Your next reply must call submit_report.\nEvidence kept so far:\n- t16: \"<title>Down for maintenance</title></head><body><main><h1>We'll be back soon</h1>\" (The fetched trafilatura page is a maintenance stub, not documentation content)\n- t3: \"\"/en/latest/background.html\": 103,\" (All 20 trafilatura pages yield exactly 103 chars)\n- t22: \"body = (self.corpus_dir / page[\"path\"]).read_bytes()\" (FixtureFetcher serves source bytes verbatim; the pipeline does not rewrite them)"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-d7b1c47a-e9d7-4ffd-8d0d-475547ef058e",
+      "type": "function",
+      "function": {
+       "name": "submit_report",
+       "arguments": "{\"category\": \"corrupted_source\", \"action\": \"escalate\", \"patch_run_id\": null, \"evidence\": [{\"ref\": \"t16\", \"quote\": \"<title>Down for maintenance</title></head><body><main><h1>We'll be back soon</h1>\"}, {\"ref\": \"t17\", \"quote\": \"<title>Down for maintenance</title></head><body><main><h1>We'll be back soon</h1>\"}, {\"ref\": \"t18\", \"quote\": \"<title>Down for maintenance</title></head><body><main><h1>We'll be back soon</h1>\"}, {\"ref\": \"t3\", \"quote\": \"\\\"/en/latest/background.html\\\": 103,\"}, {\"ref\": \"t1\", \"quote\": \"\\\"check\\\": \\\"extraction_yield\\\",\"}, {\"ref\": \"t2\", \"quote\": \"\\\"short_extractions\\\": 20,\"}, {\"ref\": \"t4\", \"quote\": \"\\\"chars\\\": 103\"}, {\"ref\": \"t22\", \"quote\": \"body = (self.corpus_dir / page[\\\"path\\\"]).read_bytes()\"}], \"summary\": \"The trafilatura documentation source is serving a maintenance page instead of its docs. Bronze reports all 60 pages fetched OK (fetch_ratio 1.0 for every source, 3.5 MB total, HTTP 200), but the 20 trafilatura HTML files on disk are all the identical stub \\\"<title>Down for maintenance</title> ... We'll be back soon ... temporarily unavailable while we perform scheduled maintenance\\\". trafilatura therefore extracts 103 characters per page (extraction_yield 0.0, page_length_ok 0.0, 20 short_extraction warnings), which shrinks the corpus to 371,689 chars and 404 chunks and knocks the retrieval checks down (standard hits 13/20, MRR 0.65; hard 3/10, MRR 0.1861) because the trafilatura golden queries have no relevant content left to match. The bytes are served verbatim by the fetcher and extraction is behaving correctly, so the pipeline is faithfully reporting that its upstream content is gone. This is outside the repository: a human should confirm with the trafilatura/readthedocs maintainers when the site returns, then re-run; once real pages are back, the checks (and possibly the golden-query baseline) should be re-baselined, which I cannot do.\", \"repo_changes_considered\": \"I checked every in-repo lever and none can restore the content. (1) Extraction code (src/oncall/pipeline/silver.py) calls trafilatura.bare_extraction correctly and already returns the stub's text, so there is nothing to fix in parsing. (2) config/pipeline.toml settings (min_doc_chars, include_tables, chunk_size/overlap) only govern thresholds and chunking; lowering them would just index the maintenance page's text and silence the symptom while the real docs stay missing. (3) config/sources.toml page list points at the correct, robots-allowed URLs that were verified on 2026-11-24; the URLs resolve with HTTP 200 and the correct host, so changing or repointing them would either 404 or mask the outage. (4) The fetcher (fetch.py) stores the response body verbatim and reports status 200, which is truthful; adding stub detection or retries would not produce documentation text. (5) Health checks, thresholds, golden queries and evaluation code are protected and must not be worked around. In short, no code or config edit can manufacture text the source no longer serves.\", \"attempts\": null}"
+      }
+     }
+    ],
+    "reasoning_content": "Need repo_changes_considered, evidence items with exact quotes. Let me get quotes: t3 has \"extraction_yield\": 0.0? In t3 it's `\"extraction_yield\": 0.0,` \u2014 appears in t3 per_source. Let me check t3 text: `\"extraction_yield\": 0.0,` yes in t3. My quote failed maybe whitespace/indent? Actually t3 has `   \"extraction_yield\": 0.0,` with indentation\u2014quote should match substring. Hmm it said not found. Use t1 quote: `\"check\": \"extraction_yield\",` maybe. Safer quotes from t1: `\"value\": 0.0,`. Or t4: `\"chars\": 103`. Let me use quotes I can verify exactly.\n\nt1: `\"check\": \"extraction_yield\",` exists. \nt4: `\"source\": \"trafilatura\",` exists.\nt2: `\"short_extractions\": 20,` exists.\nt16/t17/t18 full stub strings.\n\nEvidence items max 8. Use:\n- t16 quote stub\n- t17 quote stub\n- t3 quote `\"/en/latest/background.html\": 103,` \u2014 but t3 exact has `  \"/en/latest/background.html\": 103,` yes kept.\n- t1 quote `\"check\": \"extraction_yield\",`\n- t2 quote `\"short_extractions\": 20,`\n- t22 quote body read_bytes\n- t4 quote `\"chars\": 103`\n\nSubmit."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-d7b1c47a-e9d7-4ffd-8d0d-475547ef058e",
+    "content": "{\"accepted\": true}"
+   }
+  ]
+ },
+ "attempt": 1,
+ "attempt_id": "0b266d0fe19945638e385f25b3f18d8f",
+ "code_commit": "106e88afc16caeaf641bedfde09678eacf169359",
+ "agent_commit": "28da30b99fe032422601ffc59eae610542dc3848",
+ "tag": "final-v6-clean",
+ "supersedes": {
+  "tag": "final-v6",
+  "code_commit": "6083d1bba889b0ff7758bcac0a975d456fc5cc7d"
+ },
+ "trial": 1
+}

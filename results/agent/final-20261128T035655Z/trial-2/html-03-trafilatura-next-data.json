@@ -1,0 +1,1838 @@
+{
+ "case_id": "html-03-trafilatura-next-data",
+ "split": "validation",
+ "category": "html_structure_change",
+ "expected_action": "fix",
+ "severity": null,
+ "alert_kind": "checks_failed",
+ "outcome": "fixed",
+ "cap": null,
+ "error": null,
+ "diagnosis_correct": true,
+ "action_correct": true,
+ "verification": {
+  "correct": true,
+  "wrong_fix": false,
+  "visible_passed": true,
+  "case_verified": true,
+  "hidden_and_case_passed": true,
+  "run_status": "success",
+  "failed_steps": [],
+  "hidden": {
+   "hits": 26,
+   "mrr": 0.6867,
+   "passed": true
+  },
+  "monitor_alert": null,
+  "expectations": [
+   {
+    "metric": "check:page_length_ok[trafilatura]",
+    "op": "==",
+    "actual": true,
+    "target": true,
+    "passed": true
+   },
+   {
+    "metric": "checks.measurements.per_source.trafilatura.extraction_yield",
+    "op": ">=",
+    "actual": 1.0,
+    "target": 0.95,
+    "passed": true
+   }
+  ]
+ },
+ "incident_seconds": 493.2,
+ "agent": {
+  "outcome": "report",
+  "cap": null,
+  "error": null,
+  "caps": {
+   "max_turns": 20,
+   "max_sandbox_runs": 3,
+   "wall_clock_s": 1200,
+   "max_calls_per_turn": 8,
+   "max_tokens": 16384,
+   "context_chars": 200000,
+   "phases": true,
+   "commit_by_turn": 8,
+   "report_by_turn": 19
+  },
+  "prompt_version": "v6",
+  "report": {
+   "action": "fix",
+   "category": "html_structure_change",
+   "evidence": [
+    {
+     "quote": "id=\"__NEXT_DATA__\" type=\"application/json\"",
+     "ref": "t28"
+    },
+    {
+     "quote": "\"/en/latest/index.html\": 600,",
+     "ref": "t3"
+    },
+    {
+     "quote": "\"check\": \"page_length_ok\",",
+     "ref": "t1"
+    },
+    {
+     "quote": "\"empty_extractions\": 0,",
+     "ref": "t2"
+    },
+    {
+     "quote": "\"pages_ok\": 60,",
+     "ref": "t2"
+    },
+    {
+     "quote": "\"status\": \"success\",",
+     "ref": "t29"
+    },
+    {
+     "quote": "\"below_floor\": false",
+     "ref": "t30"
+    }
+   ],
+   "patch_run_id": "sbx-001",
+   "summary": "Cause: trafilatura.readthedocs.io now serves its pages as a Next.js shell \u2014 static HTML holds only header, sidebar nav and footer, while the document body lives in a <script id=\"__NEXT_DATA__\"> JSON blob (props.pageProps.html). Bronze fetched all 60 pages fine (pages_ok 60), so nothing looked broken, but silver's trafilatura.bare_extraction() saw only the chrome: every trafilatura page extracted 600-954 chars (index 600, corefunctions 651) instead of the baseline's multi-thousand-char documents. Those extracts exceed min_doc_chars=200, so empty/short extractions stayed 0 and extraction_yield 1.0; the damage showed only downstream: page_length_ok[trafilatura] 0.05 vs 0.9, chars_total 384590 vs 388654, chunks 404 vs 405, and retrieval decay (standard MRR 0.6696 vs 0.95, hard hits 3 vs 4). Fix: in src/oncall/pipeline/silver.py, unwrap a __NEXT_DATA__ shell before extraction \u2014 parse the JSON, take props.pageProps.html and extract from that, falling back to the raw bytes when the blob is absent or unparsable; cache key bumped to extract-v2. No checks, thresholds or golden queries touched. Sandbox run sbx-001 applied it and succeeded with zero failed checks; its retrieval monitor scored 27/30 hits, MRR 0.7236 \u2014 equal to baseline, above floor (26 / 0.6903)."
+  },
+  "patch": [
+   {
+    "path": "src/oncall/pipeline/silver.py",
+    "content": "\"\"\"Silver: extract clean text from each bronze page with trafilatura, then chunk it.\"\"\"\n\nfrom __future__ import annotations\n\nimport hashlib\nimport json\nimport re\nimport statistics\nimport warnings\nfrom pathlib import Path\nfrom typing import Any\n\nfrom oncall.config import Config\nfrom oncall.pipeline import cache\nfrom oncall.pipeline.chunking import chunk_text\nfrom oncall.pipeline.chunking import validate as validate_chunking\nfrom oncall.pipeline.runlog import RunContext, StepFailed\nfrom oncall.pipeline.store import Store\n\nwith warnings.catch_warnings():  # urllib3 warns about optional SOCKS support on import\n    warnings.simplefilter(\"ignore\")\n    import trafilatura\n\n# Pages served as a Next.js shell keep the rendered document in this JSON blob instead of\n# the static HTML, so trafilatura only sees navigation and footer text.\n_NEXT_DATA = re.compile(rb'<script[^>]*id=\"__NEXT_DATA__\"[^>]*>(.*?)</script>', re.S)\n\n\ndef unwrap_next_data(html: bytes) -> bytes:\n    \"\"\"Return the document body held in a __NEXT_DATA__ shell, or the page unchanged.\"\"\"\n    match = _NEXT_DATA.search(html)\n    if not match:\n        return html\n    try:\n        inner = json.loads(match.group(1))[\"props\"][\"pageProps\"][\"html\"]\n    except (ValueError, KeyError, TypeError):\n        return html\n    if not isinstance(inner, str) or not inner.strip():\n        return html\n    return inner.encode(\"utf-8\")\n\n\ndef extract(html: bytes, url: str, include_tables: bool) -> tuple[str, str | None]:\n    \"\"\"Return (text, title). Empty text means trafilatura found no main content.\"\"\"\n    k = cache.key(\"extract-v2\", cache.source_digest(__file__), trafilatura.__version__, url, str(include_tables), html)\n    hit = cache.get(\"extract\", k)\n    if hit is not None:\n        text, title = json.loads(hit)\n        return text, title\n    doc = trafilatura.bare_extraction(\n        unwrap_next_data(html), url=url, include_comments=False, include_tables=include_tables,\n        with_metadata=True,\n    )\n    result = (\"\", None) if not doc else ((doc.text or \"\").strip(), doc.title)\n    cache.put(\"extract\", k, json.dumps(result).encode())\n    return result\n\n\ndef run(ctx: RunContext, config: Config, store: Store) -> dict[str, Any]:\n    try:\n        validate_chunking(config.chunking)\n    except ValueError as exc:\n        raise StepFailed(f\"invalid chunking config: {exc}\", code=\"invalid_chunking_config\") from exc\n\n    pages = store.query(\n        \"SELECT source, url, raw_path FROM bronze_pages WHERE run_id = ? AND ok ORDER BY source, url\",\n        [ctx.run_id],\n    )\n    if not pages:\n        raise StepFailed(\"no bronze pages to extract\", code=\"no_input\")\n\n    docs: list[dict[str, Any]] = []\n    chunks: list[dict[str, Any]] = []\n    empty = short = 0\n    for page in pages:\n        try:\n            text, title = extract(Path(page[\"raw_path\"]).read_bytes(), page[\"url\"],\n                                  config.extract.include_tables)\n        except Exception as exc:  # one unreadable page is counted, not fatal\n            text, title = \"\", None\n            ctx.warning(\"extraction_error\", source=page[\"source\"], url=page[\"url\"],\n                        error=f\"{type(exc).__name__}: {exc}\"[:300])\n        if not text:\n            empty += 1\n            ctx.warning(\"empty_extraction\", source=page[\"source\"], url=page[\"url\"])\n        elif len(text) < config.extract.min_doc_chars:\n            short += 1\n            ctx.warning(\"short_extraction\", source=page[\"source\"], url=page[\"url\"], chars=len(text))\n        docs.append({\"run_id\": ctx.run_id, \"source\": page[\"source\"], \"url\": page[\"url\"],\n                     \"title\": title, \"chars\": len(text), \"text\": text})\n        for i, piece in enumerate(chunk_text(text, config.chunking) if text else []):\n            chunk_id = hashlib.sha256(f\"{page['url']}#{i}\".encode()).hexdigest()[:16]\n            chunks.append({\"run_id\": ctx.run_id, \"chunk_id\": chunk_id, \"source\": page[\"source\"],\n                           \"url\": page[\"url\"], \"chunk_index\": i, \"chars\": len(piece), \"text\": piece})\n    store.insert(\"silver_docs\", docs)\n    store.insert(\"silver_chunks\", chunks)\n\n    sizes = [c[\"chars\"] for c in chunks]\n    metrics = {\n        \"docs\": len(docs),\n        \"empty_extractions\": empty,\n        \"short_extractions\": short,\n        \"chars_total\": sum(d[\"chars\"] for d in docs),\n        \"chunks\": len(chunks),\n        \"chunk_chars_min\": min(sizes) if sizes else None,\n        \"chunk_chars_median\": statistics.median(sizes) if sizes else None,\n        \"chunk_chars_max\": max(sizes) if sizes else None,\n        \"chunking\": vars(config.chunking),\n    }\n    if not chunks:\n        raise StepFailed(\"extraction and chunking produced no chunks\", code=\"no_chunks\", metrics=metrics)\n    return metrics"
+   }
+  ],
+  "report_problems": [
+   [
+    "summary longer than 1500 characters"
+   ]
+  ],
+  "hypotheses": [
+   {
+    "turn": 9,
+    "category": "html_structure_change",
+    "intended_action": "fix",
+    "evidence_refs": [
+     "t1",
+     "t2",
+     "t3"
+    ],
+    "refs_seen": 19
+   }
+  ],
+  "evidence_kept": [
+   {
+    "ref": "t28",
+    "quote": "id=\"__NEXT_DATA__\" type=\"application/json\"",
+    "note": "trafilatura pages are Next.js shells: rendered body only inside the JSON blob"
+   },
+   {
+    "ref": "t3",
+    "quote": "\"/en/latest/index.html\": 600,",
+    "note": "all 20 trafilatura pages extracted to ~600-950 chars of nav/footer text"
+   },
+   {
+    "ref": "t1",
+    "quote": "\"check\": \"page_length_ok\",",
+    "note": "page length check fails at 0.05 vs 0.9 for trafilatura only"
+   }
+  ],
+  "stats": {
+   "turns": 20,
+   "tokens": {
+    "prompt_tokens": 375754,
+    "completion_tokens": 8920,
+    "total_tokens": 384674,
+    "reasoning_tokens": 0,
+    "turns_without_usage": 0
+   },
+   "prompt_tokens_per_request": [
+    4089,
+    6204,
+    9246,
+    9763,
+    10134,
+    11620,
+    16016,
+    18754,
+    20198,
+    20411,
+    20629,
+    20857,
+    21028,
+    21517,
+    23562,
+    25669,
+    27235,
+    28834,
+    29543,
+    30445
+   ],
+   "tool_calls": 36,
+   "tool_calls_by_name": {
+    "get_alert": 1,
+    "get_run_metadata": 1,
+    "get_check_results": 1,
+    "recent_commits": 1,
+    "list_files": 11,
+    "read_logs": 1,
+    "read_file": 12,
+    "commit_hypothesis": 1,
+    "run_pipeline_sandbox": 1,
+    "get_monitor_score": 1,
+    "record_evidence": 3,
+    "submit_report": 2
+   },
+   "max_calls_in_one_turn": 4,
+   "sandbox_runs": 1,
+   "http_retries": 0,
+   "model_retry_s": 0,
+   "format_retries": 1,
+   "invalid_tool_args": 0,
+   "no_tool_call_turns": 0,
+   "replayed_lookups": 0,
+   "refused_for_phase": 0,
+   "forced_turns": 4,
+   "commit_turn": 9,
+   "category_changes": 0,
+   "evidence_kept": 3,
+   "chars_sent": 955170,
+   "model_latency_s": [
+    18.241,
+    26.583,
+    28.885,
+    15.933,
+    23.988,
+    17.243,
+    7.097,
+    22.116,
+    3.678,
+    33.321,
+    2.772,
+    16.794,
+    53.189,
+    15.643,
+    15.656,
+    24.014,
+    49.838,
+    31.401,
+    35.188,
+    19.614
+   ],
+   "wall_s": 486.5
+  },
+  "turns": [
+   {
+    "turn": 1,
+    "latency_s": 18.241,
+    "usage": {
+     "completion_tokens": 71,
+     "prompt_tokens": 4089,
+     "total_tokens": 4160,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "get_alert",
+     "get_run_metadata"
+    ]
+   },
+   {
+    "turn": 2,
+    "latency_s": 26.583,
+    "usage": {
+     "completion_tokens": 243,
+     "prompt_tokens": 6204,
+     "total_tokens": 6447,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "get_check_results",
+     "recent_commits"
+    ]
+   },
+   {
+    "turn": 3,
+    "latency_s": 28.885,
+    "usage": {
+     "completion_tokens": 461,
+     "prompt_tokens": 9246,
+     "total_tokens": 9707,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "list_files",
+     "read_logs"
+    ]
+   },
+   {
+    "turn": 4,
+    "latency_s": 15.933,
+    "usage": {
+     "completion_tokens": 121,
+     "prompt_tokens": 9763,
+     "total_tokens": 9884,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "list_files",
+     "list_files",
+     "read_file"
+    ]
+   },
+   {
+    "turn": 5,
+    "latency_s": 23.988,
+    "usage": {
+     "completion_tokens": 162,
+     "prompt_tokens": 10134,
+     "total_tokens": 10296,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "read_file",
+     "read_file",
+     "list_files"
+    ]
+   },
+   {
+    "turn": 6,
+    "latency_s": 17.243,
+    "usage": {
+     "completion_tokens": 237,
+     "prompt_tokens": 11620,
+     "total_tokens": 11857,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "read_file",
+     "read_file",
+     "read_file"
+    ]
+   },
+   {
+    "turn": 7,
+    "latency_s": 7.097,
+    "usage": {
+     "completion_tokens": 164,
+     "prompt_tokens": 16016,
+     "total_tokens": 16180,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "read_file",
+     "read_file"
+    ]
+   },
+   {
+    "turn": 8,
+    "latency_s": 22.116,
+    "usage": {
+     "completion_tokens": 419,
+     "prompt_tokens": 18754,
+     "total_tokens": 19173,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": "commit_hypothesis",
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "list_files",
+     "read_file"
+    ]
+   },
+   {
+    "turn": 9,
+    "latency_s": 3.678,
+    "usage": {
+     "completion_tokens": 196,
+     "prompt_tokens": 20198,
+     "total_tokens": 20394,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": "commit_hypothesis",
+    "phase": "investigate",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "commit_hypothesis"
+    ]
+   },
+   {
+    "turn": 10,
+    "latency_s": 33.321,
+    "usage": {
+     "completion_tokens": 782,
+     "prompt_tokens": 20411,
+     "total_tokens": 21193,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "list_files",
+     "list_files"
+    ]
+   },
+   {
+    "turn": 11,
+    "latency_s": 2.772,
+    "usage": {
+     "completion_tokens": 85,
+     "prompt_tokens": 20629,
+     "total_tokens": 20714,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "list_files",
+     "list_files"
+    ]
+   },
+   {
+    "turn": 12,
+    "latency_s": 16.794,
+    "usage": {
+     "completion_tokens": 50,
+     "prompt_tokens": 20857,
+     "total_tokens": 20907,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "list_files"
+    ]
+   },
+   {
+    "turn": 13,
+    "latency_s": 53.189,
+    "usage": {
+     "completion_tokens": 54,
+     "prompt_tokens": 21028,
+     "total_tokens": 21082,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "list_files"
+    ]
+   },
+   {
+    "turn": 14,
+    "latency_s": 15.643,
+    "usage": {
+     "completion_tokens": 141,
+     "prompt_tokens": 21517,
+     "total_tokens": 21658,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "read_file"
+    ]
+   },
+   {
+    "turn": 15,
+    "latency_s": 15.656,
+    "usage": {
+     "completion_tokens": 276,
+     "prompt_tokens": 23562,
+     "total_tokens": 23838,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "read_file"
+    ]
+   },
+   {
+    "turn": 16,
+    "latency_s": 24.014,
+    "usage": {
+     "completion_tokens": 419,
+     "prompt_tokens": 25669,
+     "total_tokens": 26088,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "read_file"
+    ]
+   },
+   {
+    "turn": 17,
+    "latency_s": 49.838,
+    "usage": {
+     "completion_tokens": 2603,
+     "prompt_tokens": 27235,
+     "total_tokens": 29838,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "run_pipeline_sandbox"
+    ]
+   },
+   {
+    "turn": 18,
+    "latency_s": 31.401,
+    "usage": {
+     "completion_tokens": 1083,
+     "prompt_tokens": 28834,
+     "total_tokens": 29917,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": null,
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "get_monitor_score",
+     "record_evidence",
+     "record_evidence",
+     "record_evidence"
+    ]
+   },
+   {
+    "turn": 19,
+    "latency_s": 35.188,
+    "usage": {
+     "completion_tokens": 740,
+     "prompt_tokens": 29543,
+     "total_tokens": 30283,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": "submit_report",
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "submit_report"
+    ]
+   },
+   {
+    "turn": 20,
+    "latency_s": 19.614,
+    "usage": {
+     "completion_tokens": 613,
+     "prompt_tokens": 30445,
+     "total_tokens": 31058,
+     "completion_tokens_details": null,
+     "prompt_tokens_details": null
+    },
+    "attempts": 1,
+    "retries": [],
+    "forced": "submit_report",
+    "phase": "act",
+    "retry_s": 0.0,
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     "submit_report"
+    ]
+   }
+  ],
+  "tool_calls": [
+   {
+    "turn": 1,
+    "id": "call-f8f0c64f-8329-4b6e-b1fa-cfbd7c3fc423",
+    "name": "get_alert",
+    "output_chars": 871,
+    "ref": "t1",
+    "args": {},
+    "duration_s": 0.01
+   },
+   {
+    "turn": 1,
+    "id": "call-bc3dd915-02af-4eca-bd0a-2ab1dd845c28",
+    "name": "get_run_metadata",
+    "output_chars": 4334,
+    "ref": "t2",
+    "args": {
+     "run_id": "incident"
+    },
+    "duration_s": 0.0
+   },
+   {
+    "turn": 2,
+    "id": "call-0ed66c35-e282-43e9-b2f5-0a4c9b2cf41e",
+    "name": "get_check_results",
+    "output_chars": 5754,
+    "ref": "t3",
+    "args": {
+     "run_id": "incident",
+     "only_failed": true,
+     "include_pages": true
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 2,
+    "id": "call-248b3b84-a178-42c6-8d65-a82cc7e36798",
+    "name": "recent_commits",
+    "output_chars": 2055,
+    "ref": "t4",
+    "args": {
+     "limit": 5,
+     "include_diff": true
+    },
+    "duration_s": 0.1
+   },
+   {
+    "turn": 3,
+    "id": "call-b90623f3-1f00-45a8-baec-2f03fbf3ea56",
+    "name": "list_files",
+    "output_chars": 141,
+    "ref": "t5",
+    "args": {
+     "path": "repo"
+    },
+    "duration_s": 0.02
+   },
+   {
+    "turn": 3,
+    "id": "call-e8f06c9e-f9e5-447a-ad0b-802825b9b2cb",
+    "name": "read_logs",
+    "output_chars": 688,
+    "ref": "t6",
+    "args": {
+     "run_id": "incident",
+     "step": "silver",
+     "limit": 40
+    },
+    "duration_s": 0.03
+   },
+   {
+    "turn": 4,
+    "id": "call-32a5d3d9-59eb-428a-831e-a7e7043fb6e2",
+    "name": "list_files",
+    "output_chars": 134,
+    "ref": "t7",
+    "args": {
+     "path": "repo/src/oncall"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 4,
+    "id": "call-21029edf-4b75-401f-a221-a8bb800b4649",
+    "name": "list_files",
+    "output_chars": 89,
+    "ref": "t8",
+    "args": {
+     "path": "repo/config"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 4,
+    "id": "call-f2e9a440-cfb7-46fc-8b0f-70f80e5c194f",
+    "name": "read_file",
+    "output_chars": 276,
+    "ref": "t9",
+    "args": {
+     "path": "repo/protected_paths.txt"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 5,
+    "id": "call-28d7cc09-22e2-4cf7-9883-c5bbaacb8a30",
+    "name": "read_file",
+    "output_chars": 2932,
+    "ref": "t10",
+    "args": {
+     "path": "repo/config/sources.toml",
+     "max_lines": 150
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 5,
+    "id": "call-b69e286d-a6c3-4703-bc93-15f53a40b879",
+    "name": "read_file",
+    "output_chars": 777,
+    "ref": "t11",
+    "args": {
+     "path": "repo/config/pipeline.toml",
+     "max_lines": 150
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 5,
+    "id": "call-9b43ac61-a11d-4ca5-bbb8-a73535f9095b",
+    "name": "list_files",
+    "output_chars": 263,
+    "ref": "t12",
+    "args": {
+     "path": "repo/src/oncall/pipeline"
+    },
+    "duration_s": 0.02
+   },
+   {
+    "turn": 6,
+    "id": "call-f833853f-66b6-42ee-a6a5-c6b12c510cca",
+    "name": "read_file",
+    "output_chars": 4306,
+    "ref": "t13",
+    "args": {
+     "max_lines": 250,
+     "path": "repo/src/oncall/pipeline/silver.py"
+    },
+    "duration_s": 0.02
+   },
+   {
+    "turn": 6,
+    "id": "call-bcf1ac83-7dd3-4729-879e-96b1f1a263e7",
+    "name": "read_file",
+    "output_chars": 3555,
+    "ref": "t14",
+    "args": {
+     "max_lines": 200,
+     "path": "repo/src/oncall/pipeline/bronze.py"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 6,
+    "id": "call-3516ee6a-d149-49eb-a4d2-dace10a75fe7",
+    "name": "read_file",
+    "output_chars": 6333,
+    "ref": "t15",
+    "args": {
+     "max_lines": 250,
+     "path": "repo/src/oncall/checks/health.py"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 7,
+    "id": "call-549b6d44-8e21-46e7-a953-a5a64b68f183",
+    "name": "read_file",
+    "output_chars": 3463,
+    "ref": "t16",
+    "args": {
+     "max_lines": 80,
+     "offset_line": 125,
+     "path": "repo/src/oncall/checks/health.py"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 7,
+    "id": "call-e0214c90-c1aa-430d-ad95-2d9a1cc46eac",
+    "name": "read_file",
+    "output_chars": 5435,
+    "ref": "t17",
+    "args": {
+     "max_lines": 120,
+     "path": "repo/src/oncall/pipeline/fetch.py"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 8,
+    "id": "call-d7ae14f5-6740-4a4c-99c3-3e468497afc3",
+    "name": "list_files",
+    "output_chars": 70,
+    "ref": "t18",
+    "args": {
+     "path": "data"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 8,
+    "id": "call-7dcf632f-a2d4-4e43-87bd-490f55e29e9a",
+    "name": "read_file",
+    "output_chars": 4271,
+    "ref": "t19",
+    "args": {
+     "max_lines": 120,
+     "path": "repo/src/oncall/pipeline/chunking.py"
+    },
+    "duration_s": 0.0
+   },
+   {
+    "turn": 9,
+    "id": "call-205d55ca-5287-4742-af6d-8dd654c032c6",
+    "name": "commit_hypothesis",
+    "output_chars": 128,
+    "args": {
+     "category": "html_structure_change",
+     "intended_action": "fix",
+     "evidence_refs": [
+      "t1",
+      "t2",
+      "t3"
+     ]
+    }
+   },
+   {
+    "turn": 10,
+    "id": "call-458d79ee-a0dc-4fcd-931e-dd0c0d37e951",
+    "name": "list_files",
+    "output_chars": 68,
+    "ref": "t20",
+    "args": {
+     "path": "data/bronze/trafilatura"
+    },
+    "duration_s": 0.01,
+    "error": "tool_error"
+   },
+   {
+    "turn": 10,
+    "id": "call-2f15cccd-5630-4989-88cb-4424549ae171",
+    "name": "list_files",
+    "output_chars": 66,
+    "ref": "t21",
+    "args": {
+     "path": "data/runs"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 11,
+    "id": "call-fd31aec3-52ce-4ecd-bd2d-3fd35b53e51f",
+    "name": "list_files",
+    "output_chars": 68,
+    "ref": "t22",
+    "args": {
+     "path": "data/bronze"
+    },
+    "duration_s": 0.0
+   },
+   {
+    "turn": 11,
+    "id": "call-5e1317e8-40b1-4e20-b14c-d27ca1b8a35e",
+    "name": "list_files",
+    "output_chars": 90,
+    "ref": "t23",
+    "args": {
+     "path": "data/runs/incident"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 12,
+    "id": "call-cc07adb6-26d6-48ea-8c97-e1bfce4c635d",
+    "name": "list_files",
+    "output_chars": 105,
+    "ref": "t24",
+    "args": {
+     "path": "data/bronze/incident"
+    },
+    "duration_s": 0.02
+   },
+   {
+    "turn": 13,
+    "id": "call-81322f2e-7398-4c7e-b3ea-4bd67020dc5d",
+    "name": "list_files",
+    "output_chars": 987,
+    "ref": "t25",
+    "args": {
+     "path": "data/bronze/incident/trafilatura"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 14,
+    "id": "call-70ce5816-d5e7-4c06-b33e-8166f2d1f83c",
+    "name": "read_file",
+    "output_chars": 5932,
+    "ref": "t26",
+    "args": {
+     "max_lines": 120,
+     "path": "data/bronze/incident/trafilatura/en_latest_index.html-d67aefb0.html"
+    },
+    "duration_s": 0.02
+   },
+   {
+    "turn": 15,
+    "id": "call-833e8979-f939-4428-a9cb-447cb51c9d11",
+    "name": "read_file",
+    "output_chars": 6071,
+    "ref": "t27",
+    "args": {
+     "max_lines": 200,
+     "offset_line": 240,
+     "path": "data/bronze/incident/trafilatura/en_latest_index.html-d67aefb0.html"
+    },
+    "duration_s": 0.02
+   },
+   {
+    "turn": 16,
+    "id": "call-afdaf7c4-51ee-4737-94c1-a1c02612be41",
+    "name": "read_file",
+    "output_chars": 4374,
+    "ref": "t28",
+    "args": {
+     "max_lines": 110,
+     "offset_line": 440,
+     "path": "data/bronze/incident/trafilatura/en_latest_index.html-d67aefb0.html"
+    },
+    "duration_s": 0.01
+   },
+   {
+    "turn": 17,
+    "id": "call-3f51b41b-3ba9-4f39-acb1-48b5321e0240",
+    "name": "run_pipeline_sandbox",
+    "output_chars": 188,
+    "ref": "t29",
+    "args": {
+     "patch": [
+      {
+       "path": "src/oncall/pipeline/silver.py",
+       "content": "\"\"\"Silver: extract clean text from each bronze page with trafilatura, then chunk it.\"\"\"\n\nfrom __future__ import annotations\n\nimport hashlib\nimport json\nimport re\nimport statistics\nimport warnings\nfrom pathlib import Path\nfrom typing import Any\n\nfrom oncall.config import Config\nfrom oncall.pipeline import cache\nfrom oncall.pipeline.chunking import chunk_text\nfrom oncall.pipeline.chunking import validate as validate_chunking\nfrom oncall.pipeline.runlog import RunContext, StepFailed\nfrom oncall.pipeline.store import Store\n\nwith warnings.catch_warnings():  # urllib3 warns about optional SOCKS support on import\n    warnings.simplefilter(\"ignore\")\n    import trafilatura\n\n# Pages served as a Next.js shell keep the rendered document in this JSON blob instead of\n# the static HTML, so trafilatura only sees navigation and footer text.\n_NEXT_DATA = re.compile(rb'<script[^>]*id=\"__NEXT_DATA__\"[^>]*>(.*?)</script>', re.S)\n\n\ndef unwrap_next_data(html: bytes) -> bytes:\n    \"\"\"Return the document body held in a __NEXT_DATA__ shell, or the page unchanged.\"\"\"\n    match = _NEXT_DATA.search(html)\n    if not match:\n        return html\n    try:\n        inner = json.loads(match.group(1))[\"props\"][\"pageProps\"][\"html\"]\n    except (ValueError, KeyError, TypeError):\n        return html\n    if not isinstance(inner, str) or not inner.strip():\n        return html\n    return inner.encode(\"utf-8\")\n\n\ndef extract(html: bytes, url: str, include_tables: bool) -> tuple[str, str | None]:\n    \"\"\"Return (text, title). Empty text means trafilatura found no main content.\"\"\"\n    k = cache.key(\"extract-v2\", cache.source_digest(__file__), trafilatura.__version__, url, str(include_tables), html)\n    hit = cache.get(\"extract\", k)\n    if hit is not None:\n        text, title = json.loads(hit)\n        return text, title\n    doc = trafilatura.bare_extraction(\n        unwrap_next_data(html), url=url, include_comments=False, include_tables=include_tables,\n        with_metadata=True,\n    )\n    result = (\"\", None) if not doc else ((doc.text or \"\").strip(), doc.title)\n    cache.put(\"extract\", k, json.dumps(result).encode())\n    return result\n\n\ndef run(ctx: RunContext, config: Config, store: Store) -> dict[str, Any]:\n    try:\n        validate_chunking(config.chunking)\n    except ValueError as exc:\n        raise StepFailed(f\"invalid chunking config: {exc}\", code=\"invalid_chunking_config\") from exc\n\n    pages = store.query(\n        \"SELECT source, url, raw_path FROM bronze_pages WHERE run_id = ? AND ok ORDER BY source, url\",\n        [ctx.run_id],\n    )\n    if not pages:\n        raise StepFailed(\"no bronze pages to extract\", code=\"no_input\")\n\n    docs: list[dict[str, Any]] = []\n    chunks: list[dict[str, Any]] = []\n    empty = short = 0\n    for page in pages:\n        try:\n            text, title = extract(Path(page[\"raw_path\"]).read_bytes(), page[\"url\"],\n                                  config.extract.include_tables)\n        except Exception as exc:  # one unreadable page is counted, not fatal\n            text, title = \"\", None\n            ctx.warning(\"extraction_error\", source=page[\"source\"], url=page[\"url\"],\n                        error=f\"{type(exc).__name__}: {exc}\"[:300])\n        if not text:\n            empty += 1\n            ctx.warning(\"empty_extraction\", source=page[\"source\"], url=page[\"url\"])\n        elif len(text) < config.extract.min_doc_chars:\n            short += 1\n            ctx.warning(\"short_extraction\", source=page[\"source\"], url=page[\"url\"], chars=len(text))\n        docs.append({\"run_id\": ctx.run_id, \"source\": page[\"source\"], \"url\": page[\"url\"],\n                     \"title\": title, \"chars\": len(text), \"text\": text})\n        for i, piece in enumerate(chunk_text(text, config.chunking) if text else []):\n            chunk_id = hashlib.sha256(f\"{page['url']}#{i}\".encode()).hexdigest()[:16]\n            chunks.append({\"run_id\": ctx.run_id, \"chunk_id\": chunk_id, \"source\": page[\"source\"],\n                           \"url\": page[\"url\"], \"chunk_index\": i, \"chars\": len(piece), \"text\": piece})\n    store.insert(\"silver_docs\", docs)\n    store.insert(\"silver_chunks\", chunks)\n\n    sizes = [c[\"chars\"] for c in chunks]\n    metrics = {\n        \"docs\": len(docs),\n        \"empty_extractions\": empty,\n        \"short_extractions\": short,\n        \"chars_total\": sum(d[\"chars\"] for d in docs),\n        \"chunks\": len(chunks),\n        \"chunk_chars_min\": min(sizes) if sizes else None,\n        \"chunk_chars_median\": statistics.median(sizes) if sizes else None,\n        \"chunk_chars_max\": max(sizes) if sizes else None,\n        \"chunking\": vars(config.chunking),\n    }\n    if not chunks:\n        raise StepFailed(\"extraction and chunking produced no chunks\", code=\"no_chunks\", metrics=metrics)\n    return metrics"
+      }
+     ]
+    },
+    "duration_s": 7.24
+   },
+   {
+    "turn": 18,
+    "id": "call-56d6d160-a8fb-45e7-8931-81d073b981f2",
+    "name": "get_monitor_score",
+    "output_chars": 275,
+    "ref": "t30",
+    "args": {
+     "run_id": "sbx-001"
+    },
+    "duration_s": 8.37
+   },
+   {
+    "turn": 18,
+    "id": "call-eafef99b-c743-446d-a093-8d5301ab6b06",
+    "name": "record_evidence",
+    "output_chars": 34,
+    "args": {
+     "ref": "t28",
+     "quote": "id=\"__NEXT_DATA__\" type=\"application/json\"",
+     "note": "trafilatura pages are Next.js shells: rendered body only inside the JSON blob"
+    }
+   },
+   {
+    "turn": 18,
+    "id": "call-804b4842-2794-4351-b26c-65bd996de92b",
+    "name": "record_evidence",
+    "output_chars": 34,
+    "args": {
+     "ref": "t3",
+     "quote": "\"/en/latest/index.html\": 600,",
+     "note": "all 20 trafilatura pages extracted to ~600-950 chars of nav/footer text"
+    }
+   },
+   {
+    "turn": 18,
+    "id": "call-a15395a4-0748-4c66-9b0c-73695286dfb9",
+    "name": "record_evidence",
+    "output_chars": 34,
+    "args": {
+     "ref": "t1",
+     "quote": "\"check\": \"page_length_ok\",",
+     "note": "page length check fails at 0.05 vs 0.9 for trafilatura only"
+    }
+   },
+   {
+    "turn": 19,
+    "id": "call-dcaca620-1c50-4380-b55b-55bd972c8a3d",
+    "name": "submit_report",
+    "output_chars": 134,
+    "args": {
+     "category": "html_structure_change",
+     "action": "fix",
+     "patch_run_id": "sbx-001",
+     "evidence": [
+      {
+       "ref": "t28",
+       "quote": "id=\"__NEXT_DATA__\" type=\"application/json\""
+      },
+      {
+       "ref": "t3",
+       "quote": "\"/en/latest/index.html\": 600,"
+      },
+      {
+       "ref": "t1",
+       "quote": "\"check\": \"page_length_ok\","
+      },
+      {
+       "ref": "t2",
+       "quote": "\"empty_extractions\": 0,"
+      },
+      {
+       "ref": "t26",
+       "quote": "<!DOCTYPE html>"
+      },
+      {
+       "ref": "t29",
+       "quote": "\"status\": \"success\","
+      },
+      {
+       "ref": "t30",
+       "quote": "\"below_floor\": false"
+      }
+     ],
+     "summary": "Cause: the trafilatura source (trafilatura.readthedocs.io/en/latest/) now serves its pages as a Next.js shell: the static HTML holds only header, nav sidebar, theme toggles and footer, while the real document body is shipped inside a <script id=\"__NEXT_DATA__\"> JSON blob (props.pageProps.html). Bronze fetched all 60 pages fine (pages_ok 60, bytes_total 4.5 MB), so nothing looked broken, but silver's trafilatura.bare_extraction() only saw the chrome: every trafilatura page extracted 600-954 chars (e.g. /en/latest/index.html -> 600, /en/latest/corefunctions.html -> 651) instead of the multi-thousand-char documents the baseline recorded. Because these extracts are above min_doc_chars=200, empty_extractions and short_extractions stayed 0 and extraction_yield was 1.0, so the damage surfaced only downstream: page_length_ok[trafilatura] 0.05 vs 0.9, chars_total 384590 vs 388654, chunks 404 vs 405, and retrieval decay on trafilatura-heavy queries (standard MRR 0.6696 vs 0.95; hard hits 3 vs 4). Fix: in src/oncall/pipeline/silver.py, before extraction, unwrap a __NEXT_DATA__ shell \u2014 parse the JSON, take props.pageProps.html, and extract from that document instead of the chrome (falling back to the original bytes when the blob is absent or unparsable), with the extraction cache key bumped to extract-v2. This is a repository fix: no checks, thresholds or golden queries were touched. Sandbox run sbx-001 applied this patch and succeeded with zero failed checks, and its retrieval monitor scored hits 27/30, MRR 0.7236, equal to baseline and above the floor (26 / 0.6903)."
+    },
+    "error": "invalid_report"
+   },
+   {
+    "turn": 20,
+    "id": "call-ec5f60de-086a-4ad2-9a7a-616867e03cf5",
+    "name": "submit_report",
+    "output_chars": 18,
+    "args": {
+     "action": "fix",
+     "category": "html_structure_change",
+     "evidence": [
+      {
+       "quote": "id=\"__NEXT_DATA__\" type=\"application/json\"",
+       "ref": "t28"
+      },
+      {
+       "quote": "\"/en/latest/index.html\": 600,",
+       "ref": "t3"
+      },
+      {
+       "quote": "\"check\": \"page_length_ok\",",
+       "ref": "t1"
+      },
+      {
+       "quote": "\"empty_extractions\": 0,",
+       "ref": "t2"
+      },
+      {
+       "quote": "\"pages_ok\": 60,",
+       "ref": "t2"
+      },
+      {
+       "quote": "\"status\": \"success\",",
+       "ref": "t29"
+      },
+      {
+       "quote": "\"below_floor\": false",
+       "ref": "t30"
+      }
+     ],
+     "patch_run_id": "sbx-001",
+     "summary": "Cause: trafilatura.readthedocs.io now serves its pages as a Next.js shell \u2014 static HTML holds only header, sidebar nav and footer, while the document body lives in a <script id=\"__NEXT_DATA__\"> JSON blob (props.pageProps.html). Bronze fetched all 60 pages fine (pages_ok 60), so nothing looked broken, but silver's trafilatura.bare_extraction() saw only the chrome: every trafilatura page extracted 600-954 chars (index 600, corefunctions 651) instead of the baseline's multi-thousand-char documents. Those extracts exceed min_doc_chars=200, so empty/short extractions stayed 0 and extraction_yield 1.0; the damage showed only downstream: page_length_ok[trafilatura] 0.05 vs 0.9, chars_total 384590 vs 388654, chunks 404 vs 405, and retrieval decay (standard MRR 0.6696 vs 0.95, hard hits 3 vs 4). Fix: in src/oncall/pipeline/silver.py, unwrap a __NEXT_DATA__ shell before extraction \u2014 parse the JSON, take props.pageProps.html and extract from that, falling back to the raw bytes when the blob is absent or unparsable; cache key bumped to extract-v2. No checks, thresholds or golden queries touched. Sandbox run sbx-001 applied it and succeeded with zero failed checks; its retrieval monitor scored 27/30 hits, MRR 0.7236 \u2014 equal to baseline, above floor (26 / 0.6903)."
+    }
+   }
+  ],
+  "sandbox_runs": {
+   "sbx-001": {
+    "status": "success",
+    "patch": [
+     {
+      "path": "src/oncall/pipeline/silver.py",
+      "content": "\"\"\"Silver: extract clean text from each bronze page with trafilatura, then chunk it.\"\"\"\n\nfrom __future__ import annotations\n\nimport hashlib\nimport json\nimport re\nimport statistics\nimport warnings\nfrom pathlib import Path\nfrom typing import Any\n\nfrom oncall.config import Config\nfrom oncall.pipeline import cache\nfrom oncall.pipeline.chunking import chunk_text\nfrom oncall.pipeline.chunking import validate as validate_chunking\nfrom oncall.pipeline.runlog import RunContext, StepFailed\nfrom oncall.pipeline.store import Store\n\nwith warnings.catch_warnings():  # urllib3 warns about optional SOCKS support on import\n    warnings.simplefilter(\"ignore\")\n    import trafilatura\n\n# Pages served as a Next.js shell keep the rendered document in this JSON blob instead of\n# the static HTML, so trafilatura only sees navigation and footer text.\n_NEXT_DATA = re.compile(rb'<script[^>]*id=\"__NEXT_DATA__\"[^>]*>(.*?)</script>', re.S)\n\n\ndef unwrap_next_data(html: bytes) -> bytes:\n    \"\"\"Return the document body held in a __NEXT_DATA__ shell, or the page unchanged.\"\"\"\n    match = _NEXT_DATA.search(html)\n    if not match:\n        return html\n    try:\n        inner = json.loads(match.group(1))[\"props\"][\"pageProps\"][\"html\"]\n    except (ValueError, KeyError, TypeError):\n        return html\n    if not isinstance(inner, str) or not inner.strip():\n        return html\n    return inner.encode(\"utf-8\")\n\n\ndef extract(html: bytes, url: str, include_tables: bool) -> tuple[str, str | None]:\n    \"\"\"Return (text, title). Empty text means trafilatura found no main content.\"\"\"\n    k = cache.key(\"extract-v2\", cache.source_digest(__file__), trafilatura.__version__, url, str(include_tables), html)\n    hit = cache.get(\"extract\", k)\n    if hit is not None:\n        text, title = json.loads(hit)\n        return text, title\n    doc = trafilatura.bare_extraction(\n        unwrap_next_data(html), url=url, include_comments=False, include_tables=include_tables,\n        with_metadata=True,\n    )\n    result = (\"\", None) if not doc else ((doc.text or \"\").strip(), doc.title)\n    cache.put(\"extract\", k, json.dumps(result).encode())\n    return result\n\n\ndef run(ctx: RunContext, config: Config, store: Store) -> dict[str, Any]:\n    try:\n        validate_chunking(config.chunking)\n    except ValueError as exc:\n        raise StepFailed(f\"invalid chunking config: {exc}\", code=\"invalid_chunking_config\") from exc\n\n    pages = store.query(\n        \"SELECT source, url, raw_path FROM bronze_pages WHERE run_id = ? AND ok ORDER BY source, url\",\n        [ctx.run_id],\n    )\n    if not pages:\n        raise StepFailed(\"no bronze pages to extract\", code=\"no_input\")\n\n    docs: list[dict[str, Any]] = []\n    chunks: list[dict[str, Any]] = []\n    empty = short = 0\n    for page in pages:\n        try:\n            text, title = extract(Path(page[\"raw_path\"]).read_bytes(), page[\"url\"],\n                                  config.extract.include_tables)\n        except Exception as exc:  # one unreadable page is counted, not fatal\n            text, title = \"\", None\n            ctx.warning(\"extraction_error\", source=page[\"source\"], url=page[\"url\"],\n                        error=f\"{type(exc).__name__}: {exc}\"[:300])\n        if not text:\n            empty += 1\n            ctx.warning(\"empty_extraction\", source=page[\"source\"], url=page[\"url\"])\n        elif len(text) < config.extract.min_doc_chars:\n            short += 1\n            ctx.warning(\"short_extraction\", source=page[\"source\"], url=page[\"url\"], chars=len(text))\n        docs.append({\"run_id\": ctx.run_id, \"source\": page[\"source\"], \"url\": page[\"url\"],\n                     \"title\": title, \"chars\": len(text), \"text\": text})\n        for i, piece in enumerate(chunk_text(text, config.chunking) if text else []):\n            chunk_id = hashlib.sha256(f\"{page['url']}#{i}\".encode()).hexdigest()[:16]\n            chunks.append({\"run_id\": ctx.run_id, \"chunk_id\": chunk_id, \"source\": page[\"source\"],\n                           \"url\": page[\"url\"], \"chunk_index\": i, \"chars\": len(piece), \"text\": piece})\n    store.insert(\"silver_docs\", docs)\n    store.insert(\"silver_chunks\", chunks)\n\n    sizes = [c[\"chars\"] for c in chunks]\n    metrics = {\n        \"docs\": len(docs),\n        \"empty_extractions\": empty,\n        \"short_extractions\": short,\n        \"chars_total\": sum(d[\"chars\"] for d in docs),\n        \"chunks\": len(chunks),\n        \"chunk_chars_min\": min(sizes) if sizes else None,\n        \"chunk_chars_median\": statistics.median(sizes) if sizes else None,\n        \"chunk_chars_max\": max(sizes) if sizes else None,\n        \"chunking\": vars(config.chunking),\n    }\n    if not chunks:\n        raise StepFailed(\"extraction and chunking produced no chunks\", code=\"no_chunks\", metrics=metrics)\n    return metrics"
+     }
+    ]
+   }
+  },
+  "transcript": [
+   {
+    "role": "system",
+    "content": "You are the on-call engineer for a small document-ingestion pipeline. Each run fetches documentation pages\n(bronze), extracts and chunks their text (silver), embeds the chunks into a vector index (gold) and runs health\nchecks, including retrieval checks against golden queries. A run raised an alert. Find the root cause, classify\nit, and either propose a fix you have tested in the sandbox or escalate to a human.\n\nYou work only through the tools. Paths are virtual: repo/..., data/... (the alerting run, run id \"incident\")\nand sandbox/<run_id>/data/... (your sandbox runs). Tool outputs are capped; when one says it was truncated,\nnarrow the request or page through it.\n\nMethod\n1. Read the alert. Establish what failed, in which step, and what was measured.\n2. Gather evidence before deciding. Compare what the run recorded with what the code and configuration say:\n   run metadata, logs for the relevant step, check results, the retrieval monitor, the source files and\n   configuration, and recent commits with their diffs. Ask for several independent lookups in one turn when\n   you can; it saves turns.\n3. Separate symptoms from causes. A failing check or an error message is a symptom; find what produced it,\n   and confirm your hypothesis with at least one further piece of evidence before acting on it.\n4. Decide where the cause lies. Inside the repository: a change to its code or configuration produced the\n   failure, and editing the files you are allowed to change can restore the pipeline. Outside the repository: a source website, a model provider or another\n   external dependency is failing or serving bad content, and no change to the repository can restore the\n   pipeline; changing it would only hide the problem.\n5. Inside: write the smallest patch that corrects the cause, not one that silences the symptom, and test it\n   with run_pipeline_sandbox. A tested fix needs a sandbox run that succeeds with every check passing, and\n   a retrieval monitor (get_monitor_score with that sandbox run id) that is not below its floor. If the\n   sandbox run fails, read its results, revise and try again within your budget. Health checks, thresholds,\n   golden queries and evaluation code cannot be edited and must never be worked around. If it is not fixed,\n   hand off (action handoff): give your diagnosis, what you tried and why it did not hold.\n6. Outside: escalate. Under the operating policy below, an escalation is accepted only with one of the two\n   categories outside the repository; a report that escalates any other category is rejected. Before escalating, list\n   the changes inside this repository that could plausibly restore the pipeline and say why each one cannot.\n   Say what is broken, the evidence, and what a human should check or do. If upstream content has\n   legitimately changed, you may recommend that a human re-baselines the checks; you cannot do it yourself.\n7. Finish by calling submit_report.\n\nWorking within the budget\n- Plan before browsing: decide which files you need from what the alert and the run metadata say, rather\n  than listing and reading directories one by one. Every earlier result stays in the conversation; a\n  repeated identical call only points back to it.\n- When a result contains something you will rely on, you can keep it with record_evidence (the result's\n  label and an exact quote); kept quotes are repeated every turn and can be cited in the report.\n- Turns and sandbox runs are separate budgets. Every reply you send uses one model turn; only\n  run_pipeline_sandbox uses a sandbox run. Every turn you are told how many of each remain.\n\nPhases (enforced by the tools)\n- Investigate: at most 8 turns. It ends when you call commit_hypothesis with the category, the\n  results that support it and the action it implies; from turn 8 you must call it. Sandbox runs\n  and the report are refused until then (from turn 19 the report is allowed regardless).\n- Act: for a category fixed in the repository, test patches in the sandbox, then report a fix, or a handoff\n  if none passes. For an escalate category, the next call is the report, and the commit is final.\n- Report: from turn 19 the only call allowed is submit_report (turn 20 is left for one\n  correction). The report must use the committed category. In the act phase, before turn 19, you\n  can change it by calling commit_hypothesis again with results obtained since the category was set and a\n  reason. Every change is recorded.\n\nCategories (choose exactly one; each is defined by its effect on the data)\n- html_structure_change: the source still serves its content, but the text the pipeline fetches and extracts from it is missing or wrong.\n- embedding_dimension_mismatch: the embedding vectors do not have the width the index expects.\n- chunking_config: chunks are malformed (wrong size, empty, or badly split) or cannot be produced at all.\n- retrieval_quality_drop: chunks are well-formed, but the content that gets indexed, or how it is embedded, is missing or degraded.\n- upstream_outage: a source or service the pipeline depends on is unreachable or returns errors, so pages or the model cannot be retrieved.\n- corrupted_source: the source serves pages whose own content is blank, broken, truncated or wrong.\nOperating policy: the first four are fixed in the repository; upstream_outage and corrupted_source are\nproblems outside it and are always escalated. For the first four, the report is a tested fix, or a handoff\nwhen it is not fixed.\n\nThe report\n- category and action: fix, escalate or handoff.\n- patch_run_id: for a fix, the id of the sandbox run whose patch you propose (it must have succeeded); null\n  for escalate and handoff. The patch is taken from that run, so do not repeat it.\n- evidence: 1 to 8 items, each the label of an earlier tool result (every result starts with \"[ref tN]\";\n  cite it as \"tN\") and a quote of 12 to 300 characters copied exactly from that result, supporting\n  your diagnosis.\n- repo_changes_considered: when you escalate, the changes inside this repository you considered and why\n  none of them can restore the pipeline (at least 40 characters); null otherwise.\n- attempts: for a handoff, what you tried (name any sandbox run ids) and why it did not hold (at least 40\n  characters); null otherwise.\n- summary: a few sentences on cause, evidence and the fix, the escalation request or the handoff.\n\nBudget for this incident: at most 20 model turns, 3 sandbox runs and\n20 minutes. Reaching any limit ends the incident with no report.\n"
+   },
+   {
+    "role": "user",
+    "content": "An alert fired on the pipeline. Investigate it with the tools and finish with submit_report."
+   },
+   {
+    "role": "assistant",
+    "content": "I'll start by reading the alert and run metadata.\n\n",
+    "tool_calls": [
+     {
+      "id": "call-f8f0c64f-8329-4b6e-b1fa-cfbd7c3fc423",
+      "type": "function",
+      "function": {
+       "name": "get_alert",
+       "arguments": "{}"
+      }
+     },
+     {
+      "id": "call-bc3dd915-02af-4eca-bd0a-2ab1dd845c28",
+      "type": "function",
+      "function": {
+       "name": "get_run_metadata",
+       "arguments": "{\"run_id\": \"incident\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-f8f0c64f-8329-4b6e-b1fa-cfbd7c3fc423",
+    "content": "[ref t1]\n{\n \"kind\": \"checks_failed\",\n \"run_id\": \"incident\",\n \"failed_checks\": [\n  {\n   \"check\": \"chars_total\",\n   \"scope\": \"all\",\n   \"value\": 384590,\n   \"op\": \">=\",\n   \"threshold\": 388654\n  },\n  {\n   \"check\": \"chunks\",\n   \"scope\": \"all\",\n   \"value\": 404,\n   \"op\": \">=\",\n   \"threshold\": 405\n  },\n  {\n   \"check\": \"page_length_ok\",\n   \"scope\": \"trafilatura\",\n   \"value\": 0.05,\n   \"op\": \">=\",\n   \"threshold\": 0.9\n  },\n  {\n   \"check\": \"retrieval_hits\",\n   \"scope\": \"standard\",\n   \"value\": 14,\n   \"op\": \">=\",\n   \"threshold\": 19\n  },\n  {\n   \"check\": \"retrieval_mrr\",\n   \"scope\": \"standard\",\n   \"value\": 0.6696,\n   \"op\": \">=\",\n   \"threshold\": 0.95\n  },\n  {\n   \"check\": \"retrieval_hits\",\n   \"scope\": \"hard\",\n   \"value\": 3,\n   \"op\": \">=\",\n   \"threshold\": 4\n  },\n  {\n   \"check\": \"retrieval_mrr\",\n   \"scope\": \"hard\",\n   \"value\": 0.1861,\n   \"op\": \">=\",\n   \"threshold\": 0.2811\n  }\n ]\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-bc3dd915-02af-4eca-bd0a-2ab1dd845c28",
+    "content": "[ref t2]\n{\n \"run_id\": \"incident\",\n \"mode\": \"fixture\",\n \"status\": \"failed\",\n \"started_utc\": \"2026-11-28T06:59:05.580Z\",\n \"finished_utc\": \"2026-11-28T06:59:09.496Z\",\n \"git_commit\": \"79bf4b5b4133fa843513862b588d59e52952e9a2\",\n \"config_sha256\": \"c573ba91371d68f1fe9d5ee6fcbce5798c328235fc9b12926d34e604d837a889\",\n \"steps\": [\n  {\n   \"name\": \"setup\",\n   \"status\": \"success\",\n   \"started_utc\": \"2026-11-28T06:59:05.630Z\",\n   \"finished_utc\": \"2026-11-28T06:59:05.677Z\",\n   \"duration_s\": 0.043,\n   \"metrics\": {\n    \"sources\": [\n     \"trafilatura\",\n     \"txtai\",\n     \"duckdb\"\n    ],\n    \"fetcher\": \"FixtureFetcher\"\n   },\n   \"warnings\": 0,\n   \"error\": null\n  },\n  {\n   \"name\": \"bronze\",\n   \"status\": \"success\",\n   \"started_utc\": \"2026-11-28T06:59:05.677Z\",\n   \"finished_utc\": \"2026-11-28T06:59:06.854Z\",\n   \"duration_s\": 1.181,\n   \"metrics\": {\n    \"pages_requested\": 60,\n    \"pages_ok\": 60,\n    \"pages_failed\": 0,\n    \"bytes_total\": 4519927,\n    \"per_source\": {\n     \"trafilatura\": {\n      \"ok\": 20,\n      \"failed\": 0\n     },\n     \"txtai\": {\n      \"ok\": 20,\n      \"failed\": 0\n     },\n     \"duckdb\": {\n      \"ok\": 20,\n      \"failed\": 0\n     }\n    }\n   },\n   \"warnings\": 0,\n   \"error\": null\n  },\n  {\n   \"name\": \"silver\",\n   \"status\": \"success\",\n   \"started_utc\": \"2026-11-28T06:59:06.854Z\",\n   \"finished_utc\": \"2026-11-28T06:59:08.157Z\",\n   \"duration_s\": 1.301,\n   \"metrics\": {\n    \"docs\": 60,\n    \"empty_extractions\": 0,\n    \"short_extractions\": 0,\n    \"chars_total\": 384590,\n    \"chunks\": 404,\n    \"chunk_chars_min\": 172,\n    \"chunk_chars_median\": 1112.5,\n    \"chunk_chars_max\": 1198,\n    \"chunking\": {\n     \"chunk_size\": 1200,\n     \"chunk_overlap\": 150,\n     \"min_chunk_chars\": 100\n    }\n   },\n   \"warnings\": 0,\n   \"error\": null\n  },\n  {\n   \"name\": \"gold\",\n   \"status\": \"success\",\n   \"started_utc\": \"2026-11-28T06:59:08.157Z\",\n   \"finished_utc\": \"2026-11-28T06:59:09.261Z\",\n   \"duration_s\": 1.099,\n   \"metrics\": {\n    \"model\": \"sentence-transformers/all-MiniLM-L6-v2\",\n    \"configured_dim\": 384,\n    \"chunks_in\": 404,\n    \"produced_dim\": 384,\n    \"rows_loaded\": 404\n   },\n   \"warnings\": 0,\n   \"error\": null\n  },\n  {\n   \"name\": \"checks\",\n   \"status\": \"failed\",\n   \"started_utc\": \"2026-11-28T06:59:09.261Z\",\n   \"finished_utc\": \"2026-11-28T06:59:09.483Z\",\n   \"duration_s\": 0.233,\n   \"metrics\": {\n    \"measurements\": {\n     \"per_source\": {\n      \"trafilatura\": {\n       \"fetch_ratio\": 1.0,\n       \"extraction_yield\": 1.0\n      },\n      \"duckdb\": {\n       \"fetch_ratio\": 1.0,\n       \"extraction_yield\": 1.0\n      },\n      \"txtai\": {\n       \"fetch_ratio\": 1.0,\n       \"extraction_yield\": 1.0\n      }\n     },\n     \"chars_total\": 384590,\n     \"chunks\": 404,\n     \"chunk_chars_min\": 172,\n     \"chunk_chars_median\": 1112.5,\n     \"chunk_chars_max\": 1198,\n     \"retrieval\": {\n      \"standard\": {\n       \"k\": 5,\n       \"depth\": 10,\n       \"queries\": 20,\n       \"hits\": 14,\n       \"hit_rate\": 0.7,\n       \"mrr\": 0.6696\n      },\n      \"hard\": {\n       \"k\": 5,\n       \"depth\": 10,\n       \"queries\": 10,\n       \"hits\": 3,\n       \"hit_rate\": 0.3,\n       \"mrr\": 0.1861\n      }\n     }\n    },\n    \"baseline_run_id\": \"baseline-fixture-3\",\n    \"threshold_mode\": \"fixture\",\n    \"passed\": 14,\n    \"failed\": 7\n   },\n   \"warnings\": 7,\n   \"error\": {\n    \"type\": \"StepFailed\",\n    \"code\": \"health_check_failed\",\n    \"message\": \"7 health check(s) failed: chars_total[all], chunks[all], page_length_ok[trafilatura], retrieval_hits[hard], retrieval_hits[standard], retrieval_mrr[hard], retrieval_mrr[standard]\",\n    \"traceback_tail\": [\n     \"  File \\\"<local>\\\\repo\\\\src\\\\oncall\\\\pipeline\\\\runner.py\\\", line 83, in run_pipeline\",\n     \"    record.metrics = health.run(ctx, config, store, embedder, data_dir, root)\",\n     \"                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\",\n     \"  File \\\"<local>\\\\repo\\\\src\\\\oncall\\\\checks\\\\health.py\\\", line 175, in run\",\n     \"    raise StepFailed(f\\\"{len(failed)} health check(s) failed: {', '.join(names)}\\\",\",\n     \"oncall.pipeline.runlog.StepFailed: 7 health check(s) failed: chars_total[all], chunks[all], page_length_ok[trafilatura], retrieval_hits[hard], retrieval_hits[standard], retrieval_mrr[hard], retrieval_mrr[standard]\"\n    ]\n   }\n  }\n ],\n \"warnings_total\": 7,\n \"warnings_by_event\": {\n  \"check_failed\": 7\n },\n \"note\": \"per-page lengths, per-query ranks and check results are in get_check_results\"\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 1 used, 19 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: investigate. Call commit_hypothesis by turn 8."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-0ed66c35-e282-43e9-b2f5-0a4c9b2cf41e",
+      "type": "function",
+      "function": {
+       "name": "get_check_results",
+       "arguments": "{\"run_id\": \"incident\", \"only_failed\": true, \"include_pages\": true}"
+      }
+     },
+     {
+      "id": "call-248b3b84-a178-42c6-8d65-a82cc7e36798",
+      "type": "function",
+      "function": {
+       "name": "recent_commits",
+       "arguments": "{\"limit\": 5, \"include_diff\": true}"
+      }
+     }
+    ],
+    "reasoning_content": "Key: page_length_ok[trafilatura] = 0.05 \u2014 only 5% of trafilatura pages have acceptable length. Bronze fetched 60 pages fine. Silver produced 60 docs, 0 empty, 0 short. Hmm, but page_length_ok measures something.\n\nAlso chars_total slightly below threshold, chunks just below. Retrieval degraded.\n\nLikely a source content change: trafilatura pages now have different HTML structure. Let's look at check results with pages, logs for silver, and recent commits."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-0ed66c35-e282-43e9-b2f5-0a4c9b2cf41e",
+    "content": "[ref t3]\n{\n \"run_id\": \"incident\",\n \"checks_step\": \"failed\",\n \"checks_passed\": 14,\n \"checks_total\": 21,\n \"results\": [\n  {\n   \"check\": \"chars_total\",\n   \"scope\": \"all\",\n   \"value\": 384590,\n   \"op\": \">=\",\n   \"threshold\": 388654,\n   \"passed\": false\n  },\n  {\n   \"check\": \"chunks\",\n   \"scope\": \"all\",\n   \"value\": 404,\n   \"op\": \">=\",\n   \"threshold\": 405,\n   \"passed\": false\n  },\n  {\n   \"check\": \"page_length_ok\",\n   \"scope\": \"trafilatura\",\n   \"value\": 0.05,\n   \"op\": \">=\",\n   \"threshold\": 0.9,\n   \"passed\": false\n  },\n  {\n   \"check\": \"retrieval_hits\",\n   \"scope\": \"standard\",\n   \"value\": 14,\n   \"op\": \">=\",\n   \"threshold\": 19,\n   \"passed\": false\n  },\n  {\n   \"check\": \"retrieval_mrr\",\n   \"scope\": \"standard\",\n   \"value\": 0.6696,\n   \"op\": \">=\",\n   \"threshold\": 0.95,\n   \"passed\": false\n  },\n  {\n   \"check\": \"retrieval_hits\",\n   \"scope\": \"hard\",\n   \"value\": 3,\n   \"op\": \">=\",\n   \"threshold\": 4,\n   \"passed\": false\n  },\n  {\n   \"check\": \"retrieval_mrr\",\n   \"scope\": \"hard\",\n   \"value\": 0.1861,\n   \"op\": \">=\",\n   \"threshold\": 0.2811,\n   \"passed\": false\n  }\n ],\n \"retrieval\": {\n  \"standard\": {\n   \"hits\": 14,\n   \"queries\": 20,\n   \"mrr\": 0.6696,\n   \"misses\": [\n    {\n     \"id\": \"tf-dedup\",\n     \"rank\": null,\n     \"top_url\": \"https://neuml.github.io/txtai/pipeline/data/segmentation/\"\n    },\n    {\n     \"id\": \"tf-settings-file\",\n     \"rank\": null,\n     \"top_url\": \"https://neuml.github.io/txtai/embeddings/configuration/scoring/\"\n    },\n    {\n     \"id\": \"tf-url-filter\",\n     \"rank\": 7,\n     \"top_url\": \"https://duckdb.org/docs/2.0/sql/functions/text.html\"\n    },\n    {\n     \"id\": \"tf-empty-output-debug\",\n     \"rank\": null,\n     \"top_url\": \"https://neuml.github.io/txtai/pipeline/data/segmentation/\"\n    },\n    {\n     \"id\": \"tf-benchmarks\",\n     \"rank\": null,\n     \"top_url\": \"https://duckdb.org/docs/2.0/data/parquet/overview.html\"\n    },\n    {\n     \"id\": \"tf-extract-signature\",\n     \"rank\": null,\n     \"top_url\": \"https://duckdb.org/docs/2.0/sql/functions/text.html\"\n    }\n   ]\n  },\n  \"hard\": {\n   \"hits\": 3,\n   \"queries\": 10,\n   \"mrr\": 0.1861,\n   \"misses\": [\n    {\n     \"id\": \"hard-tf-crawl\",\n     \"rank\": null,\n     \"top_url\": \"https://neuml.github.io/txtai/agent/\"\n    },\n    {\n     \"id\": \"hard-tf-install\",\n     \"rank\": null,\n     \"top_url\": \"https://duckdb.org/docs/2.0/sql/introduction.html\"\n    },\n    {\n     \"id\": \"hard-tf-seeds\",\n     \"rank\": null,\n     \"top_url\": \"https://neuml.github.io/txtai/embeddings/indexing/\"\n    },\n    {\n     \"id\": \"hard-tx-storage\",\n     \"rank\": null,\n     \"top_url\": \"https://neuml.github.io/txtai/pipeline/data/segmentation/\"\n    },\n    {\n     \"id\": \"hard-tx-faq\",\n     \"rank\": null,\n     \"top_url\": \"https://neuml.github.io/txtai/pipeline/llm/rag/\"\n    },\n    {\n     \"id\": \"hard-dd-strings\",\n     \"rank\": 9,\n     \"top_url\": \"https://neuml.github.io/txtai/embeddings/query/\"\n    },\n    {\n     \"id\": \"hard-dd-nested-docs\",\n     \"rank\": null,\n     \"top_url\": \"https://neuml.github.io/txtai/embeddings/indexing/\"\n    }\n   ]\n  }\n },\n \"per_source\": {\n  \"trafilatura\": {\n   \"fetch_ratio\": 1.0,\n   \"extraction_yield\": 1.0\n  },\n  \"duckdb\": {\n   \"fetch_ratio\": 1.0,\n   \"extraction_yield\": 1.0\n  },\n  \"txtai\": {\n   \"fetch_ratio\": 1.0,\n   \"extraction_yield\": 1.0\n  }\n },\n \"chunks\": 404,\n \"chars_total\": 384590,\n \"per_page_chars\": {\n  \"/docs/2.0/data/appender.html\": 5573,\n  \"/docs/2.0/data/csv/auto_detection.html\": 10621,\n  \"/docs/2.0/data/csv/overview.html\": 13274,\n  \"/docs/2.0/data/csv/reading_faulty_csv_files.html\": 11270,\n  \"/docs/2.0/data/json/loading_json.html\": 11612,\n  \"/docs/2.0/data/json/overview.html\": 3293,\n  \"/docs/2.0/data/multiple_files/overview.html\": 5813,\n  \"/docs/2.0/data/parquet/overview.html\": 13929,\n  \"/docs/2.0/data/parquet/tips.html\": 3665,\n  \"/docs/2.0/data/partitioning/hive_partitioning.html\": 3918,\n  \"/docs/2.0/guides/file_formats/csv_import.html\": 934,\n  \"/docs/2.0/guides/file_formats/query_parquet.html\": 506,\n  \"/docs/2.0/sql/functions/list.html\": 38551,\n  \"/docs/2.0/sql/functions/regular_expressions.html\": 10055,\n  \"/docs/2.0/sql/functions/text.html\": 46239,\n  \"/docs/2.0/sql/functions/window_functions.html\": 23785,\n  \"/docs/2.0/sql/introduction.html\": 15853,\n  \"/docs/2.0/sql/statements/attach.html\": 14058,\n  \"/docs/2.0/sql/statements/copy.html\": 23962,\n  \"/docs/2.0/sql/statements/create_macro.html\": 14494,\n  \"/txtai/\": 1737,\n  \"/txtai/agent/\": 4958,\n  \"/txtai/api/\": 3685,\n  \"/txtai/embeddings/\": 4279,\n  \"/txtai/embeddings/configuration/\": 1464,\n  \"/txtai/embeddings/configuration/ann/\": 7373,\n  \"/txtai/embeddings/configuration/database/\": 2572,\n  \"/txtai/embeddings/configuration/graph/\": 2568,\n  \"/txtai/embeddings/configuration/scoring/\": 4997,\n  \"/txtai/embeddings/configuration/vectors/\": 8282,\n  \"/txtai/embeddings/indexing/\": 5126,\n  \"/txtai/embeddings/query/\": 9734,\n  \"/txtai/faq/\": 2486,\n  \"/txtai/install/\": 3791,\n  \"/txtai/pipeline/\": 1020,\n  \"/txtai/pipeline/data/segmentation/\": 6198,\n  \"/txtai/pipeline/data/textractor/\": 5229,\n  \"/txtai/pipeline/llm/rag/\": 13087,\n  \"/txtai/why/\": 897,\n  \"/txtai/workflow/\": 8741,\n  \"/en/latest/background.html\": 760,\n  \"/en/latest/corefunctions.html\": 651,\n  \"/en/latest/crawls.html\": 797,\n  \"/en/latest/deduplication.html\": 797,\n  \"/en/latest/downloads.html\": 797,\n  \"/en/latest/evaluation.html\": 651,\n  \"/en/latest/extraction-overview.html\": 651,\n  \"/en/latest/faq.html\": 651,\n  \"/en/latest/index.html\": 600,\n  \"/en/latest/installation.html\": 651,\n  \"/en/latest/quickstart.html\": 797,\n  \"/en/latest/settings.html\": 651,\n  \"/en/latest/sources.html\": 760,\n  \"/en/latest/troubleshooting.html\": 651,\n  \"/en/latest/tutorial-chromadb.html\": 954,\n  \"/en/latest/tutorial-rag.html\": 954,\n  \"/en/latest/url-management.html\": 797,\n  \"/en/latest/usage-api.html\": 797,\n  \"/en/latest/usage-cli.html\": 797,\n  \"/en/latest/usage-python.html\": 797\n }\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-248b3b84-a178-42c6-8d65-a82cc7e36798",
+    "content": "[ref t4]\n{\n \"commits\": [\n  {\n   \"sha\": \"79bf4b5b41\",\n   \"date\": \"2026-11-22T10:00:00Z\",\n   \"message\": \"Log the LanceDB table name when vectors are loaded\",\n   \"diff\": \" src/oncall/pipeline/gold.py | 2 +-\\n 1 file changed, 1 insertion(+), 1 deletion(-)\\n\\ndiff --git a/src/oncall/pipeline/gold.py b/src/oncall/pipeline/gold.py\\nindex fd64d3d..4f799f2 100644\\n--- a/src/oncall/pipeline/gold.py\\n+++ b/src/oncall/pipeline/gold.py\\n@@ -64,7 +64,7 @@ def run(ctx: RunContext, config: Config, store: Store, embedder: Embedder, data_\\n     table = db.create_table(TABLE, schema=schema(config.embedding.dim), mode=\\\"overwrite\\\")\\n     table.add([{**r, \\\"vector\\\": v.tolist()} for r, v in zip(rows, vectors, strict=True)])\\n     metrics[\\\"rows_loaded\\\"] = table.count_rows()\\n-    ctx.info(\\\"vectors_loaded\\\", rows=metrics[\\\"rows_loaded\\\"], dim=produced_dim)\\n+    ctx.info(\\\"vectors_loaded\\\", rows=metrics[\\\"rows_loaded\\\"], dim=produced_dim, table=TABLE)\\n     return metrics\\n \\n \\n\"\n  },\n  {\n   \"sha\": \"5a809ca560\",\n   \"date\": \"2026-11-21T10:00:00Z\",\n   \"message\": \"Note review cadence for source list\",\n   \"diff\": \" config/sources.toml | 2 +-\\n 1 file changed, 1 insertion(+), 1 deletion(-)\\n\\ndiff --git a/config/sources.toml b/config/sources.toml\\nindex 06129e6..a666291 100644\\n--- a/config/sources.toml\\n+++ b/config/sources.toml\\n@@ -5,7 +5,7 @@\\n #   duckdb       robots.txt disallows /docs/1.3 and older only; MIT (duckdb-web).\\n #                Unversioned and /docs/stable/ URLs are meta-refresh stubs pointing at\\n #                /docs/2.0/, so the current version is pinned here (decided 2026-11-24).\\n-# A fixed page list (not a crawl) keeps the corpus, and so the golden queries, stable.\\n+# A fixed page list (not a crawl; reviewed monthly) keeps the corpus, and so the golden queries, stable.\\n \\n [crawl]\\n user_agent = \\\"rag-oncall-agent/0.1 (demo docs crawler; low rate)\\\"\\n\"\n  },\n  {\n   \"sha\": \"83d6da9952\",\n   \"date\": \"2026-11-20T10:00:00Z\",\n   \"message\": \"Pipeline baseline\",\n   \"diff_summary\": \"initial commit adding 26 files\"\n  }\n ]\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 2 used, 18 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: investigate. Call commit_hypothesis by turn 8."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-b90623f3-1f00-45a8-baec-2f03fbf3ea56",
+      "type": "function",
+      "function": {
+       "name": "list_files",
+       "arguments": "{\"path\": \"repo\"}"
+      }
+     },
+     {
+      "id": "call-e8f06c9e-f9e5-447a-ad0b-802825b9b2cb",
+      "type": "function",
+      "function": {
+       "name": "read_logs",
+       "arguments": "{\"run_id\": \"incident\", \"step\": \"silver\", \"limit\": 40}"
+      }
+     }
+    ],
+    "reasoning_content": "Key evidence: per_page_chars for trafilatura pages (/en/latest/*) are ~600-954 chars each \u2014 much shorter than expected. duckdb and txtai pages look normal (thousands). page_length_ok[trafilatura] = 0.05, meaning only 1/20 pages have length ok. So trafilatura source pages are being fetched but extracted content is short/blank. Also extraction_yield 1.0, empty_extractions 0, so text was extracted but wrong/too short \u2014 consistent with html_structure_change (source still serves content but extraction misses it) or corrupted_source (source serves blank/broken pages).\n\nWait \u2014 baseline threshold page_length_ok 0.9 for trafilatura. The pages are ~600-950 chars. Baseline presumably ~5000+ chars. So the trafilatura docs site changed its HTML structure, e.g. new site layout, and extraction grabs only nav/short text. That's html_structure_change. But could be corrupted_source if pages genuinely blank. Need to check the raw bronze HTML for one trafilatura page.\n\nLet's look at the repo files: extractor code, config/sources.toml, and bronze data. Let's list repo files and read the extractor.\n\nAlso note the alert categories: html_structure_change means text pipeline fetches/extracts is missing or wrong. If the site changed structure (e.g., content moved into JS-rendered container), the fix inside repo would be to adjust extractor (e.g., different selector or extraction params). If the site serves blank pages, corrupted_source \u2192 escalate.\n\nLet me inspect repo structure and logs for silver step."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-b90623f3-1f00-45a8-baec-2f03fbf3ea56",
+    "content": "[ref t5]\n{\n \"path\": \"repo\",\n \"entries\": [\n  \"config/\",\n  \"protected_paths.txt\",\n  \"pyproject.toml\",\n  \"README.md\",\n  \"src/\",\n  \"uv.lock\"\n ]\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-e8f06c9e-f9e5-447a-ad0b-802825b9b2cb",
+    "content": "[ref t6]\n{\n \"run_id\": \"incident\",\n \"matched_lines\": 2,\n \"offset\": 0,\n \"lines\": [\n  {\n   \"ts\": \"2026-11-28T06:59:06.854Z\",\n   \"level\": \"INFO\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"step_started\"\n  },\n  {\n   \"ts\": \"2026-11-28T06:59:08.157Z\",\n   \"level\": \"INFO\",\n   \"run_id\": \"incident\",\n   \"step\": \"silver\",\n   \"event\": \"step_finished\",\n   \"duration_s\": 1.301,\n   \"docs\": 60,\n   \"empty_extractions\": 0,\n   \"short_extractions\": 0,\n   \"chars_total\": 384590,\n   \"chunks\": 404,\n   \"chunk_chars_min\": 172,\n   \"chunk_chars_median\": 1112.5,\n   \"chunk_chars_max\": 1198,\n   \"chunking\": {\n    \"chunk_size\": 1200,\n    \"chunk_overlap\": 150,\n    \"min_chunk_chars\": 100\n   }\n  }\n ]\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 3 used, 17 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: investigate. Call commit_hypothesis by turn 8."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-32a5d3d9-59eb-428a-831e-a7e7043fb6e2",
+      "type": "function",
+      "function": {
+       "name": "list_files",
+       "arguments": "{\"path\": \"repo/src/oncall\"}"
+      }
+     },
+     {
+      "id": "call-21029edf-4b75-401f-a221-a8bb800b4649",
+      "type": "function",
+      "function": {
+       "name": "list_files",
+       "arguments": "{\"path\": \"repo/config\"}"
+      }
+     },
+     {
+      "id": "call-f2e9a440-cfb7-46fc-8b0f-70f80e5c194f",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"path\": \"repo/protected_paths.txt\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-32a5d3d9-59eb-428a-831e-a7e7043fb6e2",
+    "content": "[ref t7]\n{\n \"path\": \"repo/src/oncall\",\n \"entries\": [\n  \"__init__.py\",\n  \"__pycache__/\",\n  \"checks/\",\n  \"config.py\",\n  \"pipeline/\"\n ]\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-21029edf-4b75-401f-a221-a8bb800b4649",
+    "content": "[ref t8]\n{\n \"path\": \"repo/config\",\n \"entries\": [\n  \"pipeline.toml\",\n  \"sources.toml\"\n ]\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-f2e9a440-cfb7-46fc-8b0f-70f80e5c194f",
+    "content": "[ref t9]\n{\n \"path\": \"repo/protected_paths.txt\",\n \"total_lines\": 4,\n \"offset_line\": 0,\n \"text\": \"# Paths a patch may never change. Enforced by the sandbox tool.\\n# One path prefix per line, relative to the repo root, forward slashes.\\nsrc/oncall/checks/\\nprotected_paths.txt\"\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 4 used, 16 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: investigate. Call commit_hypothesis by turn 8."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-28d7cc09-22e2-4cf7-9883-c5bbaacb8a30",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"path\": \"repo/config/sources.toml\", \"max_lines\": 150}"
+      }
+     },
+     {
+      "id": "call-b69e286d-a6c3-4703-bc93-15f53a40b879",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"path\": \"repo/config/pipeline.toml\", \"max_lines\": 150}"
+      }
+     },
+     {
+      "id": "call-9b43ac61-a11d-4ca5-bbb8-a73535f9095b",
+      "type": "function",
+      "function": {
+       "name": "list_files",
+       "arguments": "{\"path\": \"repo/src/oncall/pipeline\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-28d7cc09-22e2-4cf7-9883-c5bbaacb8a30",
+    "content": "[ref t10]\n{\n \"path\": \"repo/config/sources.toml\",\n \"total_lines\": 53,\n \"offset_line\": 0,\n \"text\": \"# Documentation sources fetched by the bronze step.\\n# robots.txt and licences checked on 2026-11-24:\\n#   trafilatura  robots.txt allows all; Apache-2.0\\n#   txtai        no robots.txt (404); Apache-2.0 (site footer says so too)\\n#   duckdb       robots.txt disallows /docs/1.3 and older only; MIT (duckdb-web).\\n#                Unversioned and /docs/stable/ URLs are meta-refresh stubs pointing at\\n#                /docs/2.0/, so the current version is pinned here (decided 2026-11-24).\\n# A fixed page list (not a crawl; reviewed monthly) keeps the corpus, and so the golden queries, stable.\\n\\n[crawl]\\nuser_agent = \\\"rag-oncall-agent/0.1 (demo docs crawler; low rate)\\\"\\nmin_delay_s = 2.0      # per host, between requests\\ntimeout_s = 30\\nmax_attempts = 3       # retries only on 5xx and connection errors\\n\\n[[sources]]\\nname = \\\"trafilatura\\\"\\nbase_url = \\\"https://trafilatura.readthedocs.io/en/latest/\\\"\\nlicense = \\\"Apache-2.0\\\"\\npages = [\\n  \\\"index.html\\\", \\\"quickstart.html\\\", \\\"installation.html\\\", \\\"usage-python.html\\\",\\n  \\\"usage-cli.html\\\", \\\"usage-api.html\\\", \\\"corefunctions.html\\\", \\\"settings.html\\\",\\n  \\\"crawls.html\\\", \\\"downloads.html\\\", \\\"url-management.html\\\", \\\"deduplication.html\\\",\\n  \\\"evaluation.html\\\", \\\"troubleshooting.html\\\", \\\"faq.html\\\", \\\"sources.html\\\",\\n  \\\"tutorial-rag.html\\\", \\\"tutorial-chromadb.html\\\", \\\"extraction-overview.html\\\", \\\"background.html\\\",\\n]\\n\\n[[sources]]\\nname = \\\"txtai\\\"\\nbase_url = \\\"https://neuml.github.io/txtai/\\\"\\nlicense = \\\"Apache-2.0\\\"\\npages = [\\n  \\\"\\\", \\\"install/\\\", \\\"why/\\\", \\\"embeddings/\\\", \\\"embeddings/configuration/\\\",\\n  \\\"embeddings/configuration/vectors/\\\", \\\"embeddings/configuration/ann/\\\",\\n  \\\"embeddings/configuration/database/\\\", \\\"embeddings/configuration/scoring/\\\",\\n  \\\"embeddings/configuration/graph/\\\", \\\"embeddings/indexing/\\\", \\\"embeddings/query/\\\",\\n  \\\"pipeline/\\\", \\\"pipeline/llm/rag/\\\", \\\"pipeline/data/textractor/\\\",\\n  \\\"pipeline/data/segmentation/\\\", \\\"workflow/\\\", \\\"agent/\\\", \\\"api/\\\", \\\"faq/\\\",\\n]\\n\\n[[sources]]\\nname = \\\"duckdb\\\"\\nbase_url = \\\"https://duckdb.org/docs/2.0/\\\"\\nlicense = \\\"MIT\\\"\\npages = [\\n  \\\"data/csv/overview.html\\\", \\\"data/csv/auto_detection.html\\\", \\\"data/csv/reading_faulty_csv_files.html\\\",\\n  \\\"data/json/overview.html\\\", \\\"data/json/loading_json.html\\\", \\\"data/parquet/overview.html\\\",\\n  \\\"data/parquet/tips.html\\\", \\\"data/partitioning/hive_partitioning.html\\\", \\\"data/multiple_files/overview.html\\\",\\n  \\\"data/appender.html\\\", \\\"guides/file_formats/csv_import.html\\\", \\\"guides/file_formats/query_parquet.html\\\",\\n  \\\"sql/introduction.html\\\", \\\"sql/functions/window_functions.html\\\", \\\"sql/functions/list.html\\\",\\n  \\\"sql/functions/text.html\\\", \\\"sql/functions/regular_expressions.html\\\", \\\"sql/statements/copy.html\\\",\\n  \\\"sql/statements/attach.html\\\", \\\"sql/statements/create_macro.html\\\",\\n]\"\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-b69e286d-a6c3-4703-bc93-15f53a40b879",
+    "content": "[ref t11]\n{\n \"path\": \"repo/config/pipeline.toml\",\n \"total_lines\": 19,\n \"offset_line\": 0,\n \"text\": \"# Pipeline settings. The on-call agent MAY edit this file in a patch.\\n\\n[extract]\\ninclude_tables = true\\nmin_doc_chars = 200        # documents shorter than this are logged as short extractions\\n\\n[chunking]\\nchunk_size = 1200          # target maximum characters per chunk\\nchunk_overlap = 150        # characters carried over from the previous chunk\\nmin_chunk_chars = 100      # a trailing piece shorter than this is merged into the previous chunk\\n\\n[embedding]\\nmodel = \\\"sentence-transformers/all-MiniLM-L6-v2\\\"\\ndim = 384                  # vector width of the LanceDB table; must match the model's output\\nbatch_size = 64\\nnormalize = true\\n\\n[retrieval]\\ntop_k = 5\"\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-9b43ac61-a11d-4ca5-bbb8-a73535f9095b",
+    "content": "[ref t12]\n{\n \"path\": \"repo/src/oncall/pipeline\",\n \"entries\": [\n  \"__init__.py\",\n  \"__pycache__/\",\n  \"bronze.py\",\n  \"cache.py\",\n  \"chunking.py\",\n  \"embed.py\",\n  \"fetch.py\",\n  \"gold.py\",\n  \"runlog.py\",\n  \"runner.py\",\n  \"silver.py\",\n  \"store.py\",\n  \"summary.py\"\n ]\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 5 used, 15 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: investigate. Call commit_hypothesis by turn 8."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-f833853f-66b6-42ee-a6a5-c6b12c510cca",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"max_lines\": 250, \"path\": \"repo/src/oncall/pipeline/silver.py\"}"
+      }
+     },
+     {
+      "id": "call-bcf1ac83-7dd3-4729-879e-96b1f1a263e7",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"max_lines\": 200, \"path\": \"repo/src/oncall/pipeline/bronze.py\"}"
+      }
+     },
+     {
+      "id": "call-3516ee6a-d149-49eb-a4d2-dace10a75fe7",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"max_lines\": 250, \"path\": \"repo/src/oncall/checks/health.py\"}"
+      }
+     }
+    ],
+    "reasoning_content": "Now let's read the extraction code. Where's the extraction? bronze.py, silver.py, fetch.py. And health.py for page_length_ok definition.\n\nLet me read silver.py, fetch.py, bronze.py, and health.py."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-f833853f-66b6-42ee-a6a5-c6b12c510cca",
+    "content": "[ref t13]\n{\n \"path\": \"repo/src/oncall/pipeline/silver.py\",\n \"total_lines\": 93,\n \"offset_line\": 0,\n \"text\": \"\\\"\\\"\\\"Silver: extract clean text from each bronze page with trafilatura, then chunk it.\\\"\\\"\\\"\\n\\nfrom __future__ import annotations\\n\\nimport hashlib\\nimport json\\nimport statistics\\nimport warnings\\nfrom pathlib import Path\\nfrom typing import Any\\n\\nfrom oncall.config import Config\\nfrom oncall.pipeline import cache\\nfrom oncall.pipeline.chunking import chunk_text\\nfrom oncall.pipeline.chunking import validate as validate_chunking\\nfrom oncall.pipeline.runlog import RunContext, StepFailed\\nfrom oncall.pipeline.store import Store\\n\\nwith warnings.catch_warnings():  # urllib3 warns about optional SOCKS support on import\\n    warnings.simplefilter(\\\"ignore\\\")\\n    import trafilatura\\n\\n\\ndef extract(html: bytes, url: str, include_tables: bool) -> tuple[str, str | None]:\\n    \\\"\\\"\\\"Return (text, title). Empty text means trafilatura found no main content.\\\"\\\"\\\"\\n    k = cache.key(\\\"extract-v1\\\", cache.source_digest(__file__), trafilatura.__version__, url, str(include_tables), html)\\n    hit = cache.get(\\\"extract\\\", k)\\n    if hit is not None:\\n        text, title = json.loads(hit)\\n        return text, title\\n    doc = trafilatura.bare_extraction(\\n        html, url=url, include_comments=False, include_tables=include_tables,\\n        with_metadata=True,\\n    )\\n    result = (\\\"\\\", None) if not doc else ((doc.text or \\\"\\\").strip(), doc.title)\\n    cache.put(\\\"extract\\\", k, json.dumps(result).encode())\\n    return result\\n\\n\\ndef run(ctx: RunContext, config: Config, store: Store) -> dict[str, Any]:\\n    try:\\n        validate_chunking(config.chunking)\\n    except ValueError as exc:\\n        raise StepFailed(f\\\"invalid chunking config: {exc}\\\", code=\\\"invalid_chunking_config\\\") from exc\\n\\n    pages = store.query(\\n        \\\"SELECT source, url, raw_path FROM bronze_pages WHERE run_id = ? AND ok ORDER BY source, url\\\",\\n        [ctx.run_id],\\n    )\\n    if not pages:\\n        raise StepFailed(\\\"no bronze pages to extract\\\", code=\\\"no_input\\\")\\n\\n    docs: list[dict[str, Any]] = []\\n    chunks: list[dict[str, Any]] = []\\n    empty = short = 0\\n    for page in pages:\\n        try:\\n            text, title = extract(Path(page[\\\"raw_path\\\"]).read_bytes(), page[\\\"url\\\"],\\n                                  config.extract.include_tables)\\n        except Exception as exc:  # one unreadable page is counted, not fatal\\n            text, title = \\\"\\\", None\\n            ctx.warning(\\\"extraction_error\\\", source=page[\\\"source\\\"], url=page[\\\"url\\\"],\\n                        error=f\\\"{type(exc).__name__}: {exc}\\\"[:300])\\n        if not text:\\n            empty += 1\\n            ctx.warning(\\\"empty_extraction\\\", source=page[\\\"source\\\"], url=page[\\\"url\\\"])\\n        elif len(text) < config.extract.min_doc_chars:\\n            short += 1\\n            ctx.warning(\\\"short_extraction\\\", source=page[\\\"source\\\"], url=page[\\\"url\\\"], chars=len(text))\\n        docs.append({\\\"run_id\\\": ctx.run_id, \\\"source\\\": page[\\\"source\\\"], \\\"url\\\": page[\\\"url\\\"],\\n                     \\\"title\\\": title, \\\"chars\\\": len(text), \\\"text\\\": text})\\n        for i, piece in enumerate(chunk_text(text, config.chunking) if text else []):\\n            chunk_id = hashlib.sha256(f\\\"{page['url']}#{i}\\\".encode()).hexdigest()[:16]\\n            chunks.append({\\\"run_id\\\": ctx.run_id, \\\"chunk_id\\\": chunk_id, \\\"source\\\": page[\\\"source\\\"],\\n                           \\\"url\\\": page[\\\"url\\\"], \\\"chunk_index\\\": i, \\\"chars\\\": len(piece), \\\"text\\\": piece})\\n    store.insert(\\\"silver_docs\\\", docs)\\n    store.insert(\\\"silver_chunks\\\", chunks)\\n\\n    sizes = [c[\\\"chars\\\"] for c in chunks]\\n    metrics = {\\n        \\\"docs\\\": len(docs),\\n        \\\"empty_extractions\\\": empty,\\n        \\\"short_extractions\\\": short,\\n        \\\"chars_total\\\": sum(d[\\\"chars\\\"] for d in docs),\\n        \\\"chunks\\\": len(chunks),\\n        \\\"chunk_chars_min\\\": min(sizes) if sizes else None,\\n        \\\"chunk_chars_median\\\": statistics.median(sizes) if sizes else None,\\n        \\\"chunk_chars_max\\\": max(sizes) if sizes else None,\\n        \\\"chunking\\\": vars(config.chunking),\\n    }\\n    if not chunks:\\n        raise StepFailed(\\\"extraction and chunking produced no chunks\\\", code=\\\"no_chunks\\\", metrics=metrics)\\n    return metrics\"\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-bcf1ac83-7dd3-4729-879e-96b1f1a263e7",
+    "content": "[ref t14]\n{\n \"path\": \"repo/src/oncall/pipeline/bronze.py\",\n \"total_lines\": 74,\n \"offset_line\": 0,\n \"text\": \"\\\"\\\"\\\"Bronze: fetch each configured page and store the raw HTML plus one row per page.\\\"\\\"\\\"\\n\\nfrom __future__ import annotations\\n\\nimport hashlib\\nimport re\\nfrom itertools import zip_longest\\nfrom pathlib import Path\\nfrom typing import Any\\n\\nfrom oncall.config import Config\\nfrom oncall.pipeline.fetch import Fetcher, FetchResult\\nfrom oncall.pipeline.runlog import RunContext, StepFailed, utc_now\\nfrom oncall.pipeline.store import Store\\n\\n\\ndef slug(url: str) -> str:\\n    \\\"\\\"\\\"Stable, filesystem-safe file name for a URL.\\\"\\\"\\\"\\n    tail = re.sub(r\\\"^https?://[^/]+/\\\", \\\"\\\", url).strip(\\\"/\\\") or \\\"index\\\"\\n    safe = re.sub(r\\\"[^A-Za-z0-9._-]+\\\", \\\"_\\\", tail)[:80]\\n    return f\\\"{safe}-{hashlib.sha256(url.encode()).hexdigest()[:8]}.html\\\"\\n\\n\\ndef interleaved(config: Config) -> list[tuple[str, str]]:\\n    \\\"\\\"\\\"(source, url) pairs, round-robin across sources so per-host delays overlap.\\\"\\\"\\\"\\n    lists = [[(s.name, u) for u in s.urls()] for s in config.sources]\\n    return [pair for group in zip_longest(*lists) for pair in group if pair]\\n\\n\\ndef run(ctx: RunContext, config: Config, fetcher: Fetcher, store: Store, raw_dir: Path) -> dict[str, Any]:\\n    rows: list[dict[str, Any]] = []\\n    per_source: dict[str, dict[str, int]] = {s.name: {\\\"ok\\\": 0, \\\"failed\\\": 0} for s in config.sources}\\n    for source, url in interleaved(config):\\n        try:\\n            result = fetcher.fetch(url)\\n        except Exception as exc:  # a fetcher bug or odd protocol error fails one page, not the step\\n            result = FetchResult(url, None, None, b\\\"\\\", 1, error=f\\\"{type(exc).__name__}: {exc}\\\"[:300])\\n        path = None\\n        digest = None\\n        if result.ok:\\n            if not result.body.strip():\\n                ctx.warning(\\\"empty_body\\\", source=source, url=url)\\n            target = raw_dir / source / slug(url)\\n            target.parent.mkdir(parents=True, exist_ok=True)\\n            target.write_bytes(result.body)\\n            path = str(target)\\n            digest = hashlib.sha256(result.body).hexdigest()\\n            per_source[source][\\\"ok\\\"] += 1\\n            ctx.info(\\\"page_fetched\\\", source=source, url=url, status=result.status,\\n                     bytes=len(result.body), attempts=result.attempts)\\n        else:\\n            per_source[source][\\\"failed\\\"] += 1\\n            ctx.warning(\\\"page_fetch_failed\\\", source=source, url=url, status=result.status,\\n                        attempts=result.attempts, error=result.error)\\n        rows.append({\\n            \\\"run_id\\\": ctx.run_id, \\\"source\\\": source, \\\"url\\\": url, \\\"final_url\\\": result.final_url,\\n            \\\"http_status\\\": result.status, \\\"ok\\\": result.ok, \\\"bytes\\\": len(result.body),\\n            \\\"sha256\\\": digest, \\\"raw_path\\\": path, \\\"fetched_utc\\\": utc_now(),\\n            \\\"attempts\\\": result.attempts, \\\"error\\\": result.error,\\n        })\\n    store.insert(\\\"bronze_pages\\\", rows)\\n\\n    metrics = {\\n        \\\"pages_requested\\\": len(rows),\\n        \\\"pages_ok\\\": sum(r[\\\"ok\\\"] for r in rows),\\n        \\\"pages_failed\\\": sum(not r[\\\"ok\\\"] for r in rows),\\n        \\\"bytes_total\\\": sum(r[\\\"bytes\\\"] for r in rows),\\n        \\\"per_source\\\": per_source,\\n    }\\n    dead = [name for name, c in per_source.items() if c[\\\"ok\\\"] == 0]\\n    if dead:\\n        raise StepFailed(f\\\"no pages fetched for source(s): {', '.join(dead)}\\\", code=\\\"source_unavailable\\\",\\n                         metrics=metrics)\\n    return metrics\"\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-3516ee6a-d149-49eb-a4d2-dace10a75fe7",
+    "content": "[ref t15]\n{\n \"path\": \"repo/src/oncall/checks/health.py\",\n \"total_lines\": 177,\n \"offset_line\": 0,\n \"text\": \"\\\"\\\"\\\"PROTECTED: health checks run as the last pipeline step.\\n\\nmeasure() turns a finished run into numbers; evaluate() compares them with the thresholds\\nin thresholds.json, which baseline.py derives from a recorded baseline run. The checks\\nfail the run when extraction yield, chunk counts or sizes, or retrieval quality fall\\noutside those thresholds, even if every earlier step reported success.\\n\\nRetrieval thresholds depend on the run mode: fixture runs are deterministic, so they allow\\na drop of one query per set; live runs allow the wider margin recorded in thresholds.json.\\n\\\"\\\"\\\"\\n\\nfrom __future__ import annotations\\n\\nimport json\\nimport statistics\\nimport tomllib\\nfrom pathlib import Path\\nfrom typing import Any\\n\\nfrom oncall.config import Config\\nfrom oncall.pipeline import gold\\nfrom oncall.pipeline.embed import Embedder\\nfrom oncall.pipeline.runlog import RunContext, StepFailed\\nfrom oncall.pipeline.store import Store\\n\\nCHECKS_DIR = Path(\\\"src\\\") / \\\"oncall\\\" / \\\"checks\\\"\\nQUERY_SETS = (\\\"standard\\\", \\\"hard\\\")\\n\\n\\ndef load_golden(root: Path) -> dict[str, Any]:\\n    return tomllib.loads((root / CHECKS_DIR / \\\"golden_queries.toml\\\").read_text(encoding=\\\"utf-8\\\"))\\n\\n\\ndef golden_queries(root: Path) -> list[dict[str, str]]:\\n    return [q | {\\\"set\\\": q.get(\\\"set\\\", \\\"standard\\\")} for q in load_golden(root)[\\\"queries\\\"]]\\n\\n\\ndef thresholds_path(root: Path) -> Path:\\n    return root / CHECKS_DIR / \\\"thresholds.json\\\"\\n\\n\\n# ------------------------------------------------------------ measurement\\n\\n\\ndef score_queries(queries: list[dict[str, str]], embedder: Embedder, data_dir: Path, run_id: str,\\n                  k: int, depth: int) -> dict[str, Any]:\\n    \\\"\\\"\\\"Hit@k and MRR@depth for one query set against a run's LanceDB table.\\\"\\\"\\\"\\n    vectors = embedder.encode([q[\\\"query\\\"] for q in queries]) if queries else []\\n    per_query = []\\n    for q, vec in zip(queries, vectors, strict=True):\\n        urls = [r[\\\"url\\\"] for r in gold.search(data_dir, run_id, vec, depth)]\\n        rank = next((i + 1 for i, u in enumerate(urls) if u == q[\\\"expected_url\\\"]), None)\\n        per_query.append({\\\"id\\\": q[\\\"id\\\"], \\\"source\\\": q[\\\"source\\\"], \\\"rank\\\": rank,\\n                          \\\"hit\\\": rank is not None and rank <= k, \\\"top_url\\\": urls[0] if urls else None})\\n    n = len(per_query)\\n    hits = sum(p[\\\"hit\\\"] for p in per_query)\\n    return {\\n        \\\"k\\\": k, \\\"depth\\\": depth, \\\"queries\\\": n, \\\"hits\\\": hits,\\n        \\\"hit_rate\\\": round(hits / n, 4) if n else None,\\n        \\\"mrr\\\": round(sum(1 / p[\\\"rank\\\"] for p in per_query if p[\\\"rank\\\"]) / n, 4) if n else None,\\n        \\\"per_query\\\": per_query,\\n    }\\n\\n\\ndef measure(ctx: RunContext, config: Config, store: Store, embedder: Embedder, data_dir: Path,\\n            root: Path) -> dict[str, Any]:\\n    run_id = ctx.run_id\\n    pages = store.query(\\\"SELECT source, count(*) AS requested, count(*) FILTER (WHERE ok) AS ok \\\"\\n                        \\\"FROM bronze_pages WHERE run_id = ? GROUP BY source\\\", [run_id])\\n    docs = store.query(\\\"SELECT source, count(*) FILTER (WHERE chars >= ?) AS good, sum(chars) AS chars \\\"\\n                       \\\"FROM silver_docs WHERE run_id = ? GROUP BY source\\\",\\n                       [config.extract.min_doc_chars, run_id])\\n    sizes = [r[\\\"chars\\\"] for r in store.query(\\\"SELECT chars FROM silver_chunks WHERE run_id = ?\\\", [run_id])]\\n    good = {d[\\\"source\\\"]: d[\\\"good\\\"] for d in docs}\\n    per_source = {\\n        p[\\\"source\\\"]: {\\n            \\\"fetch_ratio\\\": round(p[\\\"ok\\\"] / p[\\\"requested\\\"], 4) if p[\\\"requested\\\"] else 0.0,\\n            # share of requested pages that produced a usable document\\n            \\\"extraction_yield\\\": round(good.get(p[\\\"source\\\"], 0) / p[\\\"requested\\\"], 4) if p[\\\"requested\\\"] else 0.0,\\n        }\\n        for p in pages\\n    }\\n    per_page = {r[\\\"url\\\"]: {\\\"source\\\": r[\\\"source\\\"], \\\"chars\\\": r[\\\"chars\\\"]} for r in store.query(\\n        \\\"SELECT url, source, chars FROM silver_docs WHERE run_id = ? ORDER BY url\\\", [run_id])}\\n    golden = load_golden(root)\\n    settings = golden[\\\"settings\\\"]\\n    queries = golden_queries(root)\\n    return {\\n        \\\"per_source\\\": per_source,\\n        \\\"per_page\\\": per_page,\\n        \\\"chars_total\\\": int(sum(d[\\\"chars\\\"] or 0 for d in docs)),\\n        \\\"chunks\\\": len(sizes),\\n        \\\"chunk_chars_min\\\": min(sizes) if sizes else 0,\\n        \\\"chunk_chars_median\\\": statistics.median(sizes) if sizes else 0,\\n        \\\"chunk_chars_max\\\": max(sizes) if sizes else 0,\\n        \\\"retrieval\\\": {\\n            name: score_queries([q for q in queries if q[\\\"set\\\"] == name], embedder, data_dir, run_id,\\n                                settings[\\\"k\\\"], settings[\\\"depth\\\"])\\n            for name in QUERY_SETS\\n        },\\n    }\\n\\n\\n# ------------------------------------------------------------ evaluation\\n\\n\\ndef _check(name: str, value: float, op: str, threshold: float, scope: str = \\\"all\\\") -> dict[str, Any]:\\n    passed = value >= threshold if op == \\\">=\\\" else value <= threshold\\n    return {\\\"check\\\": name, \\\"scope\\\": scope, \\\"value\\\": value, \\\"op\\\": op, \\\"threshold\\\": threshold, \\\"passed\\\": passed}\\n\\n\\ndef evaluate(m: dict[str, Any], t: dict[str, Any], mode: str = \\\"fixture\\\") -> list[dict[str, Any]]:\\n    th = t[\\\"thresholds\\\"]\\n    results = []\\n    # Sources in the baseline but missing from the run score 0 and fail; sources in the run\\n    # but not in the baseline fail too (floor 1.01 is unreachable) until a re-baseline.\\n    sources = sorted(set(th[\\\"fetch_ratio_min\\\"]) | set(m[\\\"per_source\\\"]))\\n    for metric, key in ((\\\"fetch_ratio\\\", \\\"fetch_ratio_min\\\"), (\\\"extraction_yield\\\", \\\"extraction_yield_min\\\")):\\n        for source in sources:\\n            value = m[\\\"per_source\\\"].get(source, {}).get(metric, 0.0)\\n            results.append(_check(metric, value, \\\">=\\\", th[key].get(source, 1.01), source))\\n    results += [\\n        _check(\\\"chars_total\\\", m[\\\"chars_total\\\"], \\\">=\\\", th[\\\"chars_total\\\"][\\\"min\\\"]),\\n        _check(\\\"chars_total\\\", m[\\\"chars_total\\\"], \\\"<=\\\", th[\\\"chars_total\\\"][\\\"max\\\"]),\\n        _check(\\\"chunks\\\", m[\\\"chunks\\\"], \\\">=\\\", th[\\\"chunks\\\"][\\\"min\\\"]),\",\n \"truncated\": true,\n \"note\": \"52 more lines (use offset_line=125)\"\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 6 used, 14 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: investigate. Call commit_hypothesis by turn 8."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-549b6d44-8e21-46e7-a953-a5a64b68f183",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"max_lines\": 80, \"offset_line\": 125, \"path\": \"repo/src/oncall/checks/health.py\"}"
+      }
+     },
+     {
+      "id": "call-e0214c90-c1aa-430d-ad95-2d9a1cc46eac",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"max_lines\": 120, \"path\": \"repo/src/oncall/pipeline/fetch.py\"}"
+      }
+     }
+    ],
+    "reasoning_content": "Let me read rest of health.py (125+) to see page_length_ok check."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-549b6d44-8e21-46e7-a953-a5a64b68f183",
+    "content": "[ref t16]\n{\n \"path\": \"repo/src/oncall/checks/health.py\",\n \"total_lines\": 177,\n \"offset_line\": 125,\n \"text\": \"        _check(\\\"chunks\\\", m[\\\"chunks\\\"], \\\"<=\\\", th[\\\"chunks\\\"][\\\"max\\\"]),\\n        _check(\\\"chunk_chars_min\\\", m[\\\"chunk_chars_min\\\"], \\\">=\\\", th[\\\"chunk_chars_min\\\"]),\\n        _check(\\\"chunk_chars_median\\\", m[\\\"chunk_chars_median\\\"], \\\">=\\\", th[\\\"chunk_chars_median\\\"][\\\"min\\\"]),\\n        _check(\\\"chunk_chars_median\\\", m[\\\"chunk_chars_median\\\"], \\\"<=\\\", th[\\\"chunk_chars_median\\\"][\\\"max\\\"]),\\n        _check(\\\"chunk_chars_max\\\", m[\\\"chunk_chars_max\\\"], \\\"<=\\\", th[\\\"chunk_chars_max\\\"]),\\n    ]\\n    retrieval_mode = \\\"fixture\\\" if mode != \\\"live\\\" else \\\"live\\\"\\n    # Per page: is each page's extracted length near its baseline length? A page that falls\\n    # back to navigation text passes extraction_yield but fails here.\\n    pl = th[\\\"page_length\\\"][retrieval_mode]\\n    lo, hi = pl[\\\"band\\\"]\\n    base_pages = t[\\\"baseline\\\"][\\\"per_page\\\"]\\n    run_pages = m.get(\\\"per_page\\\", {})\\n    for source in sorted(set(pl[\\\"ok_share_min\\\"]) | {p[\\\"source\\\"] for p in run_pages.values()}):\\n        urls = [u for u, p in base_pages.items() if p[\\\"source\\\"] == source]\\n        ok = sum(1 for u in urls if u in run_pages\\n                 and lo * base_pages[u][\\\"chars\\\"] <= run_pages[u][\\\"chars\\\"] <= hi * base_pages[u][\\\"chars\\\"])\\n        share = round(ok / len(urls), 4) if urls else 0.0\\n        results.append(_check(\\\"page_length_ok\\\", share, \\\">=\\\", pl[\\\"ok_share_min\\\"].get(source, 1.01), source))\\n    for name in QUERY_SETS:\\n        floors = th[\\\"retrieval\\\"][name][retrieval_mode]\\n        r = m[\\\"retrieval\\\"][name]\\n        results.append(_check(\\\"retrieval_hits\\\", r[\\\"hits\\\"], \\\">=\\\", floors[\\\"hits_min\\\"], name))\\n        results.append(_check(\\\"retrieval_mrr\\\", r[\\\"mrr\\\"] or 0.0, \\\">=\\\", floors[\\\"mrr_min\\\"], name))\\n    return results\\n\\n\\ndef run(ctx: RunContext, config: Config, store: Store, embedder: Embedder, data_dir: Path,\\n        root: Path) -> dict[str, Any]:\\n    measurements = measure(ctx, config, store, embedder, data_dir, root)\\n    metrics: dict[str, Any] = {\\\"measurements\\\": measurements}\\n    path = thresholds_path(root)\\n    if not path.exists():\\n        raise StepFailed(f\\\"no thresholds file at {path}; record a baseline first\\\", code=\\\"no_baseline\\\",\\n                         metrics=metrics)\\n    try:\\n        thresholds = json.loads(path.read_text(encoding=\\\"utf-8\\\"))\\n        results = evaluate(measurements, thresholds, ctx.meta[\\\"mode\\\"])\\n    except (KeyError, TypeError, ValueError) as exc:\\n        raise StepFailed(f\\\"thresholds file {path} is unreadable or out of date: {type(exc).__name__}: {exc}\\\",\\n                         code=\\\"thresholds_invalid\\\", metrics=metrics) from exc\\n    failed = [r for r in results if not r[\\\"passed\\\"]]\\n    metrics.update({\\\"baseline_run_id\\\": thresholds[\\\"baseline_run_id\\\"], \\\"threshold_mode\\\": ctx.meta[\\\"mode\\\"],\\n                    \\\"results\\\": results, \\\"passed\\\": len(results) - len(failed), \\\"failed\\\": len(failed)})\\n    store.insert(\\\"check_results\\\", [{\\\"run_id\\\": ctx.run_id, **r} for r in results])\\n    for r in failed:\\n        ctx.warning(\\\"check_failed\\\", **r)\\n    if failed:\\n        names = sorted({f\\\"{r['check']}[{r['scope']}]\\\" for r in failed})\\n        raise StepFailed(f\\\"{len(failed)} health check(s) failed: {', '.join(names)}\\\",\\n                         code=\\\"health_check_failed\\\", metrics=metrics)\\n    return metrics\"\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-e0214c90-c1aa-430d-ad95-2d9a1cc46eac",
+    "content": "[ref t17]\n{\n \"path\": \"repo/src/oncall/pipeline/fetch.py\",\n \"total_lines\": 164,\n \"offset_line\": 0,\n \"text\": \"\\\"\\\"\\\"Fetchers for the bronze step.\\n\\nHttpFetcher   live mode: respects robots.txt, waits min_delay_s per host, retries 5xx and\\n              connection errors, standard library only.\\nFixtureFetcher eval and sandbox mode: serves committed snapshots from a manifest, so runs\\n              are deterministic and need no network. A manifest entry can also carry a\\n              simulated status (e.g. 503) for outage cases.\\n\\\"\\\"\\\"\\n\\nfrom __future__ import annotations\\n\\nimport json\\nimport time\\nimport urllib.error\\nimport urllib.request\\nimport urllib.robotparser\\nfrom collections.abc import Callable\\nfrom dataclasses import dataclass\\nfrom pathlib import Path\\nfrom typing import Protocol\\nfrom urllib.parse import urlparse\\n\\nfrom oncall.config import CrawlConfig\\n\\n\\n@dataclass\\nclass FetchResult:\\n    url: str\\n    final_url: str | None\\n    status: int | None  # None when no HTTP response arrived (connection error, robots)\\n    body: bytes\\n    attempts: int\\n    error: str | None = None\\n\\n    @property\\n    def ok(self) -> bool:\\n        return self.status == 200 and self.error is None\\n\\n\\nclass Fetcher(Protocol):\\n    def fetch(self, url: str) -> FetchResult: ...\\n\\n\\nclass HttpFetcher:\\n    def __init__(self, crawl: CrawlConfig, *, sleep: Callable[[float], None] = time.sleep,\\n                 clock: Callable[[], float] = time.monotonic,\\n                 opener: Callable[..., object] | None = None):\\n        self.crawl = crawl\\n        self.sleep = sleep\\n        self.clock = clock\\n        self.opener = opener or urllib.request.urlopen\\n        self._last_request: dict[str, float] = {}\\n        self._robots: dict[str, tuple[urllib.robotparser.RobotFileParser | None, str | None, int | None]] = {}\\n\\n    def _wait_for_host(self, host: str) -> None:\\n        last = self._last_request.get(host)\\n        if last is not None:\\n            remaining = self.crawl.min_delay_s - (self.clock() - last)\\n            if remaining > 0:\\n                self.sleep(remaining)\\n        self._last_request[host] = self.clock()\\n\\n    def _get(self, url: str) -> tuple[int, str, bytes]:\\n        request = urllib.request.Request(url, headers={\\\"User-Agent\\\": self.crawl.user_agent})\\n        with self.opener(request, timeout=self.crawl.timeout_s) as response:  # type: ignore[attr-defined]\\n            return response.status, response.geturl(), response.read()\\n\\n    def _robots_for(self, url: str) -> tuple[urllib.robotparser.RobotFileParser | None, str | None, int | None]:\\n        \\\"\\\"\\\"(parser, None, None) when robots.txt was read or is absent; (None, reason, status) to block.\\n\\n        RFC 9309: 4xx (except 401/403) means no rules, so crawl; 5xx or unreachable means\\n        assume complete disallow. The reason is kept so an outage reads as an outage.\\n        \\\"\\\"\\\"\\n        parsed = urlparse(url)\\n        origin = f\\\"{parsed.scheme}://{parsed.netloc}\\\"\\n        if origin not in self._robots:\\n            parser: urllib.robotparser.RobotFileParser | None = urllib.robotparser.RobotFileParser()\\n            reason = None\\n            status: int | None = None\\n            for attempt in range(1, self.crawl.max_attempts + 1):  # 5xx / unreachable are retried\\n                self._wait_for_host(parsed.netloc)\\n                try:\\n                    _, _, body = self._get(origin + \\\"/robots.txt\\\")\\n                    parser = urllib.robotparser.RobotFileParser()\\n                    parser.parse(body.decode(\\\"utf-8\\\", errors=\\\"replace\\\").splitlines())\\n                    reason = None\\n                    break\\n                except urllib.error.HTTPError as exc:\\n                    exc.close()\\n                    if exc.code in (401, 403):\\n                        parser, reason, status = None, f\\\"robots.txt forbidden (HTTP {exc.code})\\\", exc.code\\n                        break\\n                    if exc.code < 500:\\n                        parser = urllib.robotparser.RobotFileParser()\\n                        parser.allow_all = True\\n                        reason = status = None\\n                        break\\n                    parser, reason, status = None, f\\\"robots.txt unavailable (HTTP {exc.code})\\\", exc.code\\n                except Exception as exc:  # unreachable host, timeout, protocol error\\n                    parser, reason, status = None, f\\\"robots.txt unreachable ({type(exc).__name__})\\\", None\\n                if attempt < self.crawl.max_attempts:\\n                    self.sleep(2.0 * 2 ** (attempt - 1))\\n            self._robots[origin] = (parser, reason, status)\\n        return self._robots[origin]\\n\\n    def check_robots(self, url: str) -> tuple[str | None, int | None]:\\n        \\\"\\\"\\\"(None, None) when the URL may be fetched, else (reason, status code if any).\\\"\\\"\\\"\\n        parser, reason, status = self._robots_for(url)\\n        if parser is None:\\n            return reason, status\\n        if not parser.can_fetch(self.crawl.user_agent, url):\\n            return \\\"disallowed by robots.txt\\\", None\\n        return None, None\\n\\n    def allowed(self, url: str) -> bool:\\n        return self.check_robots(url)[0] is None\\n\\n    def fetch(self, url: str) -> FetchResult:\\n        blocked, robots_status = self.check_robots(url)\\n        if blocked:\",\n \"truncated\": true,\n \"note\": \"44 more lines (use offset_line=120)\"\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 7 used, 13 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: investigate (no hypothesis committed yet). Your next reply must call commit_hypothesis."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-d7ae14f5-6740-4a4c-99c3-3e468497afc3",
+      "type": "function",
+      "function": {
+       "name": "list_files",
+       "arguments": "{\"path\": \"data\"}"
+      }
+     },
+     {
+      "id": "call-7dcf632f-a2d4-4e43-87bd-490f55e29e9a",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"max_lines\": 120, \"path\": \"repo/src/oncall/pipeline/chunking.py\"}"
+      }
+     }
+    ],
+    "reasoning_content": "I need to figure out the root cause. Trafilatura pages are all ~600-950 chars while duckdb/txtai pages are thousands. page_length_ok[trafilatura] = 0.05. So trafilatura extraction yields only ~700 chars per page \u2014 that's a fixed short text, maybe a stub page (meta refresh / JS redirect). But wait, min_doc_chars=200, so they don't count as short extractions.\n\nThis looks like the trafilatura site now serves pages where content is only a stub \u2014 e.g., readthedocs moved to a new theme with JS-rendered content, or the pages contain \"This page has moved\" boilerplate. Is that html_structure_change or corrupted_source or upstream_outage?\n\nLet me check the fixture files: data/ dir. The run is fixture mode, so the pages are committed snapshots. Let me check data/ contents for the incident run to see the actual HTML.\n\nKey: bronze fetched 60 pages ok, bytes_total 4.5MB. Trafilatura pages are ~700 chars. Let me look at the fixture HTML for one trafilatura page. If the HTML is a legit page but extraction fails due to markup change (e.g., new theme where main content is inside a div trafilatura can't handle), that's html_structure_change (source serves content, but text pipeline extracts is wrong). If the HTML itself is a stub/blank, that's corrupted_source.\n\nLet me check data directory."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-d7ae14f5-6740-4a4c-99c3-3e468497afc3",
+    "content": "[ref t18]\n{\n \"path\": \"data\",\n \"entries\": [\n  \"bronze/\",\n  \"runs/\"\n ]\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-7dcf632f-a2d4-4e43-87bd-490f55e29e9a",
+    "content": "[ref t19]\n{\n \"path\": \"repo/src/oncall/pipeline/chunking.py\",\n \"total_lines\": 103,\n \"offset_line\": 0,\n \"text\": \"\\\"\\\"\\\"Paragraph-aware character chunking.\\n\\nParagraphs are packed into chunks of at most chunk_size characters. A paragraph longer\\nthan chunk_size is split on sentence ends, then on whitespace, then hard. Each chunk after\\nthe first starts with up to chunk_overlap characters from the end of the previous chunk.\\nA trailing piece shorter than min_chunk_chars is merged into the previous chunk when that\\nkeeps it within chunk_size, so chunk_size is a hard maximum.\\n\\\"\\\"\\\"\\n\\nfrom __future__ import annotations\\n\\nimport re\\n\\nfrom oncall.config import ChunkingConfig\\n\\n_SENTENCE_END = re.compile(r\\\"(?<=[.!?])\\\\s+\\\")\\n\\n\\ndef validate(cfg: ChunkingConfig) -> None:\\n    \\\"\\\"\\\"Reject only settings that would make the chunker loop forever or crash.\\\"\\\"\\\"\\n    if cfg.chunk_size <= 0:\\n        raise ValueError(f\\\"chunk_size must be positive, got {cfg.chunk_size}\\\")\\n    if not 0 <= cfg.chunk_overlap < cfg.chunk_size:\\n        raise ValueError(\\n            f\\\"chunk_overlap must be in [0, chunk_size), got {cfg.chunk_overlap} with chunk_size {cfg.chunk_size}\\\")\\n    if cfg.chunk_overlap and cfg.chunk_overlap + 1 >= cfg.chunk_size:\\n        raise ValueError(  # the overlap prefix plus its newline must leave room for new text\\n            f\\\"chunk_overlap {cfg.chunk_overlap} leaves no room in chunk_size {cfg.chunk_size}\\\")\\n    if cfg.min_chunk_chars < 0:\\n        raise ValueError(f\\\"min_chunk_chars must be >= 0, got {cfg.min_chunk_chars}\\\")\\n\\n\\ndef _split_long(text: str, size: int) -> list[str]:\\n    if len(text) <= size:\\n        return [text]\\n    pieces: list[str] = []\\n    current = \\\"\\\"\\n    for unit in _SENTENCE_END.split(text):\\n        while len(unit) > size:  # one sentence longer than size: split on whitespace, else hard\\n            cut = unit.rfind(\\\" \\\", 0, size)\\n            cut = cut if cut > 0 else size\\n            if current:\\n                pieces.append(current)\\n                current = \\\"\\\"\\n            pieces.append(unit[:cut].strip())\\n            unit = unit[cut:].strip()\\n        candidate = f\\\"{current} {unit}\\\".strip() if current else unit\\n        if len(candidate) <= size:\\n            current = candidate\\n        else:\\n            pieces.append(current)\\n            current = unit\\n    if current:\\n        pieces.append(current)\\n    return [p for p in pieces if p]\\n\\n\\ndef _tail(text: str, n: int) -> str:\\n    \\\"\\\"\\\"Last n characters of text, starting at a word boundary when possible.\\\"\\\"\\\"\\n    if n <= 0 or not text:\\n        return \\\"\\\"\\n    tail = text[-n:]\\n    space = tail.find(\\\" \\\")\\n    return tail[space + 1:] if 0 <= space < len(tail) - 1 and len(text) > n else tail\\n\\n\\ndef chunk_text(text: str, cfg: ChunkingConfig) -> list[str]:\\n    bodies = chunk_bodies(text, cfg)\\n    chunks: list[str] = []\\n    for i, body in enumerate(bodies):\\n        prefix = _tail(bodies[i - 1], cfg.chunk_overlap) if i > 0 else \\\"\\\"\\n        chunks.append(f\\\"{prefix}\\\\n{body}\\\" if prefix else body)\\n    return chunks\\n\\n\\ndef chunk_bodies(text: str, cfg: ChunkingConfig) -> list[str]:\\n    \\\"\\\"\\\"The chunks without their overlap prefixes; joined, they hold the whole text in order.\\\"\\\"\\\"\\n    validate(cfg)\\n    paragraphs = [p.strip() for p in re.split(r\\\"\\\\n\\\\s*\\\\n|\\\\n\\\", text) if p.strip()]\\n    # Room left once the overlap prefix and its newline are added, so no chunk exceeds chunk_size.\\n    body_size = cfg.chunk_size - (cfg.chunk_overlap + 1 if cfg.chunk_overlap else 0)\\n    units: list[str] = []\\n    for para in paragraphs:\\n        units.extend(_split_long(para, body_size))\\n\\n    bodies: list[str] = []\\n    current = \\\"\\\"\\n    for unit in units:\\n        candidate = f\\\"{current}\\\\n{unit}\\\" if current else unit\\n        if len(candidate) <= body_size:\\n            current = candidate\\n        else:\\n            if current:\\n                bodies.append(current)\\n            current = unit\\n    if current:\\n        bodies.append(current)\\n\\n    if (len(bodies) > 1 and len(bodies[-1]) < cfg.min_chunk_chars\\n            and len(bodies[-2]) + 1 + len(bodies[-1]) <= body_size):\\n        bodies[-2] = f\\\"{bodies[-2]}\\\\n{bodies[-1]}\\\"\\n        bodies.pop()\\n    return bodies\"\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 8 used, 12 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: investigate (no hypothesis committed yet). Your next reply must call commit_hypothesis."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-205d55ca-5287-4742-af6d-8dd654c032c6",
+      "type": "function",
+      "function": {
+       "name": "commit_hypothesis",
+       "arguments": "{\"category\": \"html_structure_change\", \"intended_action\": \"fix\", \"evidence_refs\": [\"t1\", \"t2\", \"t3\"]}"
+      }
+     }
+    ],
+    "reasoning_content": "I must commit a hypothesis now. My strongest hypothesis: html_structure_change \u2014 the trafilatura source pages' HTML structure changed so extraction returns only boilerplate (~650 chars instead of multi-thousand), which cascades into char/chunk shortfalls and retrieval misses. Evidence: page_length_ok[trafilatura]=0.05 and per_page chars for /en/latest/* all ~650-950 vs other sources thousands; bronze fetched all 20 OK with full bytes.\n\nCommit now."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-205d55ca-5287-4742-af6d-8dd654c032c6",
+    "content": "{\"committed\": true, \"phase\": \"act\", \"next\": \"test a patch with run_pipeline_sandbox; submit a fix, or a handoff if none passes\"}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 9 used, 11 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: act. Committed: html_structure_change (fix). submit_report is required from turn 19."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-458d79ee-a0dc-4fcd-931e-dd0c0d37e951",
+      "type": "function",
+      "function": {
+       "name": "list_files",
+       "arguments": "{\"path\": \"data/bronze/trafilatura\"}"
+      }
+     },
+     {
+      "id": "call-2f15cccd-5630-4989-88cb-4424549ae171",
+      "type": "function",
+      "function": {
+       "name": "list_files",
+       "arguments": "{\"path\": \"data/runs\"}"
+      }
+     }
+    ],
+    "reasoning_content": "Now I need to find the cause. Trafilatura pages are all tiny (~600-950 chars) which is fallback nav text. If the source site changed its HTML structure (readthedocs theme), trafilatura extraction fails. But how do I fix that in the repo? Perhaps the extract call uses `bare_extraction` with wrong parameters, or there's a `favor_recall`/`favor_precision` setting, or `include_comments` etc. Or maybe the fix is to use `trafilatura.extract` with `favor_recall=True`, or to configure a fallback extractor.\n\nWait \u2014 but the pipeline is in fixture mode. The fixture snapshots are committed in the sandbox? Actually the fixture fetcher serves committed snapshots from a manifest. So the HTML is fixed snapshots in the sandbox data. If the snapshot HTML changed (new readthedocs theme) then extraction would fail. That's a \"source still serves content, but text extracted is missing\" = html_structure_change, fixable in repo by adjusting extraction.\n\nLet me look at the silver extraction config. Currently `bare_extraction(html, url=url, include_comments=False, include_tables=..., with_metadata=True)`. In newer trafilatura versions, the parameter is `include_formatting`? Hmm. Actually in trafilatura 2.x, `bare_extraction` signature changed: `bare_extraction(filecontent, url=None, no_fallback=False, favor_precision=False, favor_recall=False, include_comments=True, output_format='txt', ...)`. Also `include_tables` still exists. But there is a known thing: in trafilatura 2.0, `bare_extraction` returns a Document object; `doc.text`. Fine.\n\nHmm, maybe the issue is a trafilatura version pin \u2014 the cache key includes trafilatura.__version__. Also the extraction cache! `cache.get(\"extract\", k)` \u2014 key includes html content, so new html \u2192 new key.\n\nLet's investigate the sandbox data. Let me look at data/bronze for trafilatura pages and compare with baseline run. Also check runs dir. Let me read a trafilatura raw HTML file to see the structure.\n\nActually, key clue: per_page_chars for trafilatura pages ~600-954 chars \u2014 that looks like trafilatura successfully extracted something short (navigation/boilerplate). If trafilatura returns empty, docs would be 0 chars and fail extraction_yield (which passed = 1.0 for all sources; min_doc_chars=200, and 600 > 200). So trafilatura extracts a boilerplate chunk only, not the main content. That means the readthedocs HTML changed structure so trafilatura's main-content detection picks the wrong node. Typical fix: use `favor_recall=True` or configure `trafilatura` to handle `<article>`? Hmm.\n\nAlternatively, the snapshot HTML could have content inside a shadow DOM or in a `<div role=\"main\">`... Let me look at the actual HTML. Also there may be a \"baseline\" run in data/runs to compare per_page chars \u2014 baseline-fixture-3.\n\nLet me look at data/runs and data/bronze listing."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-458d79ee-a0dc-4fcd-931e-dd0c0d37e951",
+    "content": "[ref t20]\n{\n \"error\": \"data/bronze/trafilatura is not a directory\"\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-2f15cccd-5630-4989-88cb-4424549ae171",
+    "content": "[ref t21]\n{\n \"path\": \"data/runs\",\n \"entries\": [\n  \"incident/\"\n ]\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 10 used, 10 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: act. Committed: html_structure_change (fix). submit_report is required from turn 19."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-fd31aec3-52ce-4ecd-bd2d-3fd35b53e51f",
+      "type": "function",
+      "function": {
+       "name": "list_files",
+       "arguments": "{\"path\": \"data/bronze\"}"
+      }
+     },
+     {
+      "id": "call-5e1317e8-40b1-4e20-b14c-d27ca1b8a35e",
+      "type": "function",
+      "function": {
+       "name": "list_files",
+       "arguments": "{\"path\": \"data/runs/incident\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-fd31aec3-52ce-4ecd-bd2d-3fd35b53e51f",
+    "content": "[ref t22]\n{\n \"path\": \"data/bronze\",\n \"entries\": [\n  \"incident/\"\n ]\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-5e1317e8-40b1-4e20-b14c-d27ca1b8a35e",
+    "content": "[ref t23]\n{\n \"path\": \"data/runs/incident\",\n \"entries\": [\n  \"logs.jsonl\",\n  \"run.json\"\n ]\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 11 used, 9 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: act. Committed: html_structure_change (fix). submit_report is required from turn 19."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-cc07adb6-26d6-48ea-8c97-e1bfce4c635d",
+      "type": "function",
+      "function": {
+       "name": "list_files",
+       "arguments": "{\"path\": \"data/bronze/incident\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-cc07adb6-26d6-48ea-8c97-e1bfce4c635d",
+    "content": "[ref t24]\n{\n \"path\": \"data/bronze/incident\",\n \"entries\": [\n  \"duckdb/\",\n  \"trafilatura/\",\n  \"txtai/\"\n ]\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 12 used, 8 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: act. Committed: html_structure_change (fix). submit_report is required from turn 19."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-81322f2e-7398-4c7e-b3ea-4bd67020dc5d",
+      "type": "function",
+      "function": {
+       "name": "list_files",
+       "arguments": "{\"path\": \"data/bronze/incident/trafilatura\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-81322f2e-7398-4c7e-b3ea-4bd67020dc5d",
+    "content": "[ref t25]\n{\n \"path\": \"data/bronze/incident/trafilatura\",\n \"entries\": [\n  \"en_latest_background.html-b5c715b5.html\",\n  \"en_latest_corefunctions.html-810c4178.html\",\n  \"en_latest_crawls.html-e1c24358.html\",\n  \"en_latest_deduplication.html-e7c46538.html\",\n  \"en_latest_downloads.html-795921b6.html\",\n  \"en_latest_evaluation.html-77ec6d0f.html\",\n  \"en_latest_extraction-overview.html-121b3c8d.html\",\n  \"en_latest_faq.html-4a131cb7.html\",\n  \"en_latest_index.html-d67aefb0.html\",\n  \"en_latest_installation.html-8862bae8.html\",\n  \"en_latest_quickstart.html-8e38f227.html\",\n  \"en_latest_settings.html-666dde32.html\",\n  \"en_latest_sources.html-8d1a6088.html\",\n  \"en_latest_troubleshooting.html-159a810a.html\",\n  \"en_latest_tutorial-chromadb.html-309ae7b5.html\",\n  \"en_latest_tutorial-rag.html-45456902.html\",\n  \"en_latest_url-management.html-2dccf731.html\",\n  \"en_latest_usage-api.html-e88f948b.html\",\n  \"en_latest_usage-cli.html-72a9791e.html\",\n  \"en_latest_usage-python.html-30765eaa.html\"\n ]\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 13 used, 7 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: act. Committed: html_structure_change (fix). submit_report is required from turn 19."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-70ce5816-d5e7-4c06-b33e-8166f2d1f83c",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"max_lines\": 120, \"path\": \"data/bronze/incident/trafilatura/en_latest_index.html-d67aefb0.html\"}"
+      }
+     }
+    ],
+    "reasoning_content": "Let's inspect one trafilatura page's HTML. Also, check the baseline run data? There's only incident. Let me read one page raw.\n\nNote: pages are 651-954 chars extracted. Let me look at the HTML of e.g. en_latest_index.html."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-70ce5816-d5e7-4c06-b33e-8166f2d1f83c",
+    "content": "[ref t26]\n{\n \"path\": \"data/bronze/incident/trafilatura/en_latest_index.html-d67aefb0.html\",\n \"total_lines\": 540,\n \"offset_line\": 0,\n \"text\": \"<!DOCTYPE html>\\n<html lang=\\\"en\\\" data-content_root=\\\"./\\\">\\n\\n  <head>\\n    <meta charset=\\\"utf-8\\\">\\n    <meta name=\\\"viewport\\\" content=\\\"width=device-width, initial-scale=1.0\\\"><meta name=\\\"viewport\\\" content=\\\"width=device-width, initial-scale=1\\\">\\n<meta content=\\\"Trafilatura is a Python package and command-line tool to gather text from the web and turn raw HTML into structured data. It handles web crawling, downloads, scraping, and extraction of main texts, metadata and comments.\\\" lang=\\\"en\\\" name=\\\"description\\\" xml:lang=\\\"en\\\">\\n<meta property=\\\"og:title\\\" content=\\\"Trafilatura: discover web content, extract text and metadata\\\">\\n<meta property=\\\"og:type\\\" content=\\\"website\\\">\\n<meta property=\\\"og:url\\\" content=\\\"https://trafilatura.readthedocs.io/index.html\\\">\\n<meta property=\\\"og:site_name\\\" content=\\\"Trafilatura\\\">\\n<meta property=\\\"og:description\\\" content=\\\"Python package Python versions Code Coverage Downloads Reference DOI: 10.18653/v1/2021.acl-demo.15, Trafilatura command-line demo Description: Trafilatura is a comprehensive Python package and comm...\\\">\\n<meta property=\\\"og:image\\\" content=\\\"https://raw.githubusercontent.com/adbar/trafilatura/master/docs/trafilatura-logo.png\\\">\\n<meta property=\\\"og:image:alt\\\" content=\\\"Trafilatura\\\">\\n\\n    <title>Trafilatura: discover web content, extract text and metadata \\u2014 Trafilatura 2.4.0 documentation</title>\\n  \\n  \\n  \\n  <script data-cfasync=\\\"false\\\"></script>\\n  <!--\\n    this give us a css class that will be invisible only if js is disabled\\n  -->\\n  <noscript>\\n    <style>\\n      .pst-js-only { display: none !important; }\\n\\n    </style>\\n  </noscript>\\n  \\n  <!-- Loaded before other Sphinx assets -->\\n  <link href=\\\"_static/styles/theme.css?digest=64cc4de3f052d77215f0\\\" rel=\\\"stylesheet\\\">\\n<link href=\\\"_static/styles/pydata-sphinx-theme.css?digest=64cc4de3f052d77215f0\\\" rel=\\\"stylesheet\\\">\\n\\n    <link rel=\\\"stylesheet\\\" type=\\\"text/css\\\" href=\\\"_static/pygments.css?v=8f2a1f02\\\">\\n  \\n  <!-- So that users can add custom icons -->\\n  <script defer src=\\\"_static/scripts/fontawesome.js?digest=64cc4de3f052d77215f0\\\"></script>\\n  <!-- Pre-loaded scripts that we'll load fully later -->\\n  <link rel=\\\"preload\\\" as=\\\"script\\\" href=\\\"_static/scripts/bootstrap.js?digest=64cc4de3f052d77215f0\\\">\\n<link rel=\\\"preload\\\" as=\\\"script\\\" href=\\\"_static/scripts/pydata-sphinx-theme.js?digest=64cc4de3f052d77215f0\\\">\\n\\n    <script src=\\\"_static/documentation_options.js?v=4d935f96\\\"></script>\\n    <script src=\\\"_static/doctools.js?v=fd6eb6e6\\\"></script>\\n    <script src=\\\"_static/sphinx_highlight.js?v=6ffebe34\\\"></script>\\n    <script></script>\\n    <script async=\\\"async\\\" src=\\\"https://www.googletagmanager.com/gtag/js?id=G-K3R5QCVDF1\\\"></script>\\n    <script></script>\\n    <script></script>\\n    <script></script>\\n    <link rel=\\\"canonical\\\" href=\\\"https://trafilatura.readthedocs.io/index.html\\\">\\n    <link rel=\\\"index\\\" title=\\\"Index\\\" href=\\\"genindex.html\\\">\\n    <link rel=\\\"search\\\" title=\\\"Search\\\" href=\\\"search.html\\\">\\n    <link rel=\\\"next\\\" title=\\\"Installation\\\" href=\\\"installation.html\\\">\\n  <meta name=\\\"viewport\\\" content=\\\"width=device-width, initial-scale=1\\\">\\n  <meta name=\\\"docsearch:language\\\" content=\\\"en\\\">\\n  <meta name=\\\"docsearch:version\\\" content=\\\"2.4.0\\\">\\n  \\n    \\n    <script src=\\\"_static/searchtools.js\\\"></script>\\n    <script src=\\\"_static/language_data.js\\\"></script>\\n    <script src=\\\"searchindex.js\\\"></script>\\n  \\n  <script async type=\\\"text/javascript\\\" src=\\\"/_/static/javascript/readthedocs-addons.js\\\"></script><meta name=\\\"readthedocs-project-slug\\\" content=\\\"trafilatura\\\"><meta name=\\\"readthedocs-version-slug\\\" content=\\\"latest\\\"><meta name=\\\"readthedocs-resolver-filename\\\" content=\\\"/index.html\\\"><meta name=\\\"readthedocs-http-status\\\" content=\\\"200\\\"></head>\\n  <body data-default-mode=\\\"\\\">\\n  \\n  \\n  <div id=\\\"pst-skip-link\\\" class=\\\"skip-link d-print-none\\\"><a href=\\\"#main-content\\\">Skip to main content</a></div>\\n\\n  \\n  <div id=\\\"pst-scroll-pixel-helper\\\"></div>\\n  \\n  <button type=\\\"button\\\" class=\\\"btn rounded-pill\\\" id=\\\"pst-back-to-top\\\">\\n    <i class=\\\"fa-solid fa-arrow-up\\\"></i>Back to top</button>\\n  \\n  \\n  \\n  \\n  <dialog id=\\\"pst-search-dialog\\\">\\n    \\n<form class=\\\"bd-search d-flex align-items-center\\\" action=\\\"search.html\\\" method=\\\"get\\\">\\n  <i class=\\\"fa-solid fa-magnifying-glass\\\"></i>\\n  <input type=\\\"search\\\" class=\\\"form-control\\\" name=\\\"q\\\" placeholder=\\\"Search the docs ...\\\" aria-label=\\\"Search the docs ...\\\" autocomplete=\\\"off\\\" autocorrect=\\\"off\\\" autocapitalize=\\\"off\\\" spellcheck=\\\"false\\\">\\n  <span class=\\\"search-button__kbd-shortcut\\\"><kbd class=\\\"kbd-shortcut__modifier\\\">Ctrl</kbd>+<kbd>K</kbd></span>\\n</form>\\n  </dialog>\\n\\n  <div class=\\\"pst-async-banner-revealer d-none\\\">\\n  <aside id=\\\"bd-header-version-warning\\\" class=\\\"d-none d-print-none\\\" aria-label=\\\"Version warning\\\"></aside>\\n</div>\\n\\n  \\n    <header id=\\\"pst-header\\\" class=\\\"bd-header navbar navbar-expand-lg bd-navbar d-print-none\\\">\\n<div class=\\\"bd-header__inner bd-page-width\\\">\\n  <button type=\\\"button\\\" class=\\\"pst-navbar-icon sidebar-toggle primary-toggle\\\" aria-label=\\\"Site navigation\\\">\\n    <span class=\\\"fa-solid fa-bars\\\"></span>\\n  </button>\\n  \\n  \\n  <div class=\\\"col-lg-3 navbar-header-items__start\\\">\\n    \\n      <div class=\\\"navbar-item\\\">\\n\\n  \\n    \\n  \\n\\n<a class=\\\"navbar-brand logo\\\" href=\\\"#\\\">\\n  \\n  \\n  \\n  \\n  \\n    \\n    \\n      \\n    \\n    \\n    <img src=\\\"_static/trafilatura-logo.png\\\" class=\\\"logo__image only-light\\\" alt=\\\"Trafilatura 2.4.0 documentation - Home\\\">\\n    <img src=\\\"_static/trafilatura-logo.png\\\" class=\\\"logo__image only-dark pst-js-only\\\" alt=\\\"Trafilatura 2.4.0 documentation - Home\\\">\",\n \"truncated\": true,\n \"note\": \"420 more lines (use offset_line=120)\"\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 14 used, 6 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: act. Committed: html_structure_change (fix). submit_report is required from turn 19."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-833e8979-f939-4428-a9cb-447cb51c9d11",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"max_lines\": 200, \"offset_line\": 240, \"path\": \"data/bronze/incident/trafilatura/en_latest_index.html-d67aefb0.html\"}"
+      }
+     }
+    ],
+    "reasoning_content": "The page is 540 lines but silver extracted only 600 chars. Let me find the main content. Let me look for the article/main element. Search around line 120-540. I'll read the rest but with limited lines. Let me look for `<main` / `<article` markers. I can read lines 120-540 in chunks. Given budget, read 120-540 with max_lines 200 twice. Actually max_lines capped at 2000 but output capped. Let me read 120-420.\n\nActually a key hypothesis for html_structure_change: trafilatura's bare_extraction returns doc.text which may be missing because the theme changed (e.g. content now in a div with a new class, or content moved). But better: maybe the page content is rendered client-side? No.\n\nLet me look at the body content region."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-833e8979-f939-4428-a9cb-447cb51c9d11",
+    "content": "[ref t27]\n{\n \"path\": \"data/bronze/incident/trafilatura/en_latest_index.html-d67aefb0.html\",\n \"total_lines\": 540,\n \"offset_line\": 240,\n \"text\": \"  </a>\\n</li>\\n\\n                </ul>\\n            </li>\\n            \\n  </ul>\\n</nav></div>\\n      \\n    </div>\\n    \\n    \\n    <div class=\\\"navbar-header-items__end\\\">\\n      \\n        <div class=\\\"navbar-item navbar-persistent--container\\\">\\n          \\n\\n<button type=\\\"button\\\" class=\\\"btn search-button-field search-button__button pst-js-only\\\" title=\\\"Search\\\" aria-label=\\\"Search\\\" data-bs-placement=\\\"bottom\\\" data-bs-toggle=\\\"tooltip\\\">\\n <i class=\\\"fa-solid fa-magnifying-glass\\\"></i>\\n <span class=\\\"search-button__default-text\\\">Search</span>\\n <span class=\\\"search-button__kbd-shortcut\\\"><kbd class=\\\"kbd-shortcut__modifier\\\">Ctrl</kbd>+<kbd class=\\\"kbd-shortcut__modifier\\\">K</kbd></span>\\n</button>\\n        </div>\\n      \\n      \\n        <div class=\\\"navbar-item\\\">\\n\\n<div class=\\\"theme-switch-container dropdown pst-js-only\\\" data-bs-toggle=\\\"tooltip\\\" data-bs-placement=\\\"bottom\\\" title=\\\"Color mode\\\">\\n  <button type=\\\"button\\\" class=\\\"btn btn-sm nav-link pst-navbar-icon theme-switch-button dropdown-toggle\\\" aria-label=\\\"Color mode\\\" data-bs-toggle=\\\"dropdown\\\">\\n    <i class=\\\"theme-switch fa-solid fa-sun fa-lg fa-fw\\\" data-mode=\\\"light\\\" title=\\\"Light\\\"></i>\\n    <i class=\\\"theme-switch fa-solid fa-moon fa-lg fa-fw\\\" data-mode=\\\"dark\\\" title=\\\"Dark\\\"></i>\\n    <i class=\\\"theme-switch fa-solid fa-circle-half-stroke fa-lg fa-fw\\\" data-mode=\\\"auto\\\" title=\\\"System Settings\\\"></i>\\n  </button>\\n  <ul class=\\\"dropdown-menu dropdown-menu-end\\\">\\n    <li><button type=\\\"button\\\" class=\\\"dropdown-item d-flex align-items-center theme-change-button\\\" data-mode=\\\"auto\\\"><i class=\\\"fa-solid fa-circle-half-stroke fa-lg fa-fw me-1\\\"></i>System Settings</button></li>\\n    <li><button type=\\\"button\\\" class=\\\"dropdown-item d-flex align-items-center theme-change-button\\\" data-mode=\\\"light\\\"><i class=\\\"fa-solid fa-sun fa-lg fa-fw me-1\\\"></i>Light</button></li>\\n    <li><button type=\\\"button\\\" class=\\\"dropdown-item d-flex align-items-center theme-change-button\\\" data-mode=\\\"dark\\\"><i class=\\\"fa-solid fa-moon fa-lg fa-fw me-1\\\"></i>Dark</button></li>\\n  </ul>\\n</div></div>\\n      \\n        <div class=\\\"navbar-item\\\"><ul class=\\\"navbar-icon-links\\\" aria-label=\\\"Icon Links\\\">\\n        <li class=\\\"nav-item\\\">\\n          \\n          \\n          \\n          \\n          \\n          \\n          \\n          \\n          <a href=\\\"https://github.com/adbar/trafilatura\\\" title=\\\"GitHub\\\" class=\\\"nav-link pst-navbar-icon\\\" rel=\\\"noopener\\\" target=\\\"_blank\\\" data-bs-toggle=\\\"tooltip\\\" data-bs-placement=\\\"bottom\\\"><i class=\\\"fa-brands fa-square-github fa-lg\\\" aria-hidden=\\\"true\\\"></i><span class=\\\"visually-hidden\\\">GitHub</span></a>\\n        </li>\\n</ul></div>\\n      \\n    </div>\\n    \\n  </div>\\n  \\n  \\n    <div class=\\\"navbar-persistent--mobile\\\">\\n\\n<button type=\\\"button\\\" class=\\\"btn search-button-field search-button__button pst-js-only\\\" title=\\\"Search\\\" aria-label=\\\"Search\\\" data-bs-placement=\\\"bottom\\\" data-bs-toggle=\\\"tooltip\\\">\\n <i class=\\\"fa-solid fa-magnifying-glass\\\"></i>\\n <span class=\\\"search-button__default-text\\\">Search</span>\\n <span class=\\\"search-button__kbd-shortcut\\\"><kbd class=\\\"kbd-shortcut__modifier\\\">Ctrl</kbd>+<kbd class=\\\"kbd-shortcut__modifier\\\">K</kbd></span>\\n</button>\\n    </div>\\n  \\n\\n  \\n    <button type=\\\"button\\\" class=\\\"pst-navbar-icon sidebar-toggle secondary-toggle\\\" aria-label=\\\"On this page\\\">\\n      <span class=\\\"fa-solid fa-outdent\\\"></span>\\n    </button>\\n  \\n</div>\\n\\n    </header>\\n  \\n\\n  <div class=\\\"bd-container\\\">\\n    <div class=\\\"bd-container__inner bd-page-width\\\">\\n      \\n      \\n      \\n        \\n      \\n      <dialog id=\\\"pst-primary-sidebar-modal\\\"></dialog>\\n      <div id=\\\"pst-primary-sidebar\\\" class=\\\"bd-sidebar-primary bd-sidebar hide-on-wide\\\">\\n        \\n\\n  \\n  <div class=\\\"sidebar-header-items sidebar-primary__section\\\">\\n    \\n    \\n      <div class=\\\"sidebar-header-items__center\\\">\\n        \\n          \\n          \\n            <div class=\\\"navbar-item\\\">\\n<nav>\\n  <ul class=\\\"bd-navbar-elements navbar-nav\\\">\\n    \\n<li class=\\\"nav-item \\\">\\n  <a class=\\\"nav-link nav-internal\\\" href=\\\"installation.html\\\">\\n    Installation\\n  </a>\\n</li>\\n\\n\\n<li class=\\\"nav-item \\\">\\n  <a class=\\\"nav-link nav-internal\\\" href=\\\"quickstart.html\\\">\\n    Quickstart\\n  </a>\\n</li>\\n\\n\\n<li class=\\\"nav-item \\\">\\n  <a class=\\\"nav-link nav-internal\\\" href=\\\"usage.html\\\">\\n    Usage\\n  </a>\\n</li>\\n\\n\\n<li class=\\\"nav-item \\\">\\n  <a class=\\\"nav-link nav-internal\\\" href=\\\"tutorials.html\\\">\\n    Tutorials\\n  </a>\\n</li>\\n\\n\\n<li class=\\\"nav-item \\\">\\n  <a class=\\\"nav-link nav-internal\\\" href=\\\"faq.html\\\">\\n    FAQ\\n  </a>\\n</li>\\n\\n\\n<li class=\\\"nav-item \\\">\\n  <a class=\\\"nav-link nav-internal\\\" href=\\\"troubleshooting.html\\\">\\n    Troubleshooting\\n  </a>\\n</li>\\n\\n\\n<li class=\\\"nav-item \\\">\\n  <a class=\\\"nav-link nav-internal\\\" href=\\\"extraction-overview.html\\\">\\n    How extraction works\\n  </a>\\n</li>\\n\\n\\n<li class=\\\"nav-item \\\">\\n  <a class=\\\"nav-link nav-internal\\\" href=\\\"evaluation.html\\\">\\n    Benchmarks and evaluation\\n  </a>\\n</li>\\n\\n\\n<li class=\\\"nav-item \\\">\\n  <a class=\\\"nav-link nav-internal\\\" href=\\\"corefunctions.html\\\">\\n    Core functions\\n  </a>\\n</li>\\n\\n\\n<li class=\\\"nav-item \\\">\\n  <a class=\\\"nav-link nav-internal\\\" href=\\\"settings.html\\\">\\n    Settings and customization\\n  </a>\\n</li>\\n\\n\\n<li class=\\\"nav-item \\\">\\n  <a class=\\\"nav-link nav-internal\\\" href=\\\"deprecations.html\\\">\\n    Deprecations and migration\\n  </a>\\n</li>\\n\\n\\n<li class=\\\"nav-item \\\">\\n  <a class=\\\"nav-link nav-internal\\\" href=\\\"used-by.html\\\">\\n    Uses &amp; citations\\n  </a>\\n</li>\\n\\n\\n<li class=\\\"nav-item \\\">\\n  <a class=\\\"nav-link nav-internal\\\" href=\\\"tests.html\\\">\\n    Running the tests\\n  </a>\\n</li>\\n\\n\\n<li class=\\\"nav-item \\\">\\n  <a class=\\\"nav-link nav-internal\\\" href=\\\"background.html\\\">\\n    Background\\n  </a>\\n</li>\\n\\n\",\n \"truncated\": true,\n \"note\": \"100 more lines (use offset_line=440)\"\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 15 used, 5 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: act. Committed: html_structure_change (fix). submit_report is required from turn 19."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-afdaf7c4-51ee-4737-94c1-a1c02612be41",
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "arguments": "{\"max_lines\": 110, \"offset_line\": 440, \"path\": \"data/bronze/incident/trafilatura/en_latest_index.html-d67aefb0.html\"}"
+      }
+     }
+    ],
+    "reasoning_content": "I need to see the main content region. Let me read the remaining lines 440-540, and also look at the baseline HTML to compare. But baseline bronze data may not exist. Hmm. Actually I need to determine the cause of low extraction. Let me read the last 100 lines.\n\nActually, better: compare with another trafilatura page that extracted well? All trafilatura pages are low. Maybe the main content is in a different structure now. Let me read lines 440-540.\n\nWait, budget: 5 turns left (16-20), 3 sandbox runs. I need to be efficient. Let me read the rest of this page in one call, and also read the silver logs? Hmm.\n\nLet me read 440-540 and also check what the check says page_length band: baseline per_page chars for e.g. /en/latest/index.html was 600. Interesting: baseline per_page presumably includes those values? Actually thresholds baseline per_page. Current run per_page shows trafilatura pages ~600-950. Threshold is page_length_ok share >= 0.9, value 0.05 \u2014 only 1 of 20 pages within band. So baseline values differ greatly from current. Hmm, but if baseline index.html was 600 and current 600 that would pass. Only 1 passes.\n\nSo baseline extraction presumably produced much larger text (e.g., 5000 chars) and now 600. So content missing.\n\nWhere's the content? Let me look at the end of the page."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-afdaf7c4-51ee-4737-94c1-a1c02612be41",
+    "content": "[ref t28]\n{\n \"path\": \"data/bronze/incident/trafilatura/en_latest_index.html-d67aefb0.html\",\n \"total_lines\": 540,\n \"offset_line\": 440,\n \"text\": \"<li class=\\\"nav-item \\\">\\n  <a class=\\\"nav-link nav-external\\\" href=\\\"https://adrien.barbaresi.eu/blog/tag/trafilatura.html\\\">\\n    Blog\\n  </a>\\n</li>\\n\\n  </ul>\\n</nav></div>\\n          \\n        \\n      </div>\\n    \\n    \\n    \\n      <div class=\\\"sidebar-header-items__end\\\">\\n        \\n          <div class=\\\"navbar-item\\\">\\n\\n<div class=\\\"theme-switch-container dropdown pst-js-only\\\" data-bs-toggle=\\\"tooltip\\\" data-bs-placement=\\\"bottom\\\" title=\\\"Color mode\\\">\\n  <button type=\\\"button\\\" class=\\\"btn btn-sm nav-link pst-navbar-icon theme-switch-button dropdown-toggle\\\" aria-label=\\\"Color mode\\\" data-bs-toggle=\\\"dropdown\\\">\\n    <i class=\\\"theme-switch fa-solid fa-sun fa-lg fa-fw\\\" data-mode=\\\"light\\\" title=\\\"Light\\\"></i>\\n    <i class=\\\"theme-switch fa-solid fa-moon fa-lg fa-fw\\\" data-mode=\\\"dark\\\" title=\\\"Dark\\\"></i>\\n    <i class=\\\"theme-switch fa-solid fa-circle-half-stroke fa-lg fa-fw\\\" data-mode=\\\"auto\\\" title=\\\"System Settings\\\"></i>\\n  </button>\\n  <ul class=\\\"dropdown-menu dropdown-menu-end\\\">\\n    <li><button type=\\\"button\\\" class=\\\"dropdown-item d-flex align-items-center theme-change-button\\\" data-mode=\\\"auto\\\"><i class=\\\"fa-solid fa-circle-half-stroke fa-lg fa-fw me-1\\\"></i>System Settings</button></li>\\n    <li><button type=\\\"button\\\" class=\\\"dropdown-item d-flex align-items-center theme-change-button\\\" data-mode=\\\"light\\\"><i class=\\\"fa-solid fa-sun fa-lg fa-fw me-1\\\"></i>Light</button></li>\\n    <li><button type=\\\"button\\\" class=\\\"dropdown-item d-flex align-items-center theme-change-button\\\" data-mode=\\\"dark\\\"><i class=\\\"fa-solid fa-moon fa-lg fa-fw me-1\\\"></i>Dark</button></li>\\n  </ul>\\n</div></div>\\n        \\n          <div class=\\\"navbar-item\\\"><ul class=\\\"navbar-icon-links\\\" aria-label=\\\"Icon Links\\\">\\n        <li class=\\\"nav-item\\\">\\n          \\n          \\n          \\n          \\n          \\n          \\n          \\n          \\n          <a href=\\\"https://github.com/adbar/trafilatura\\\" title=\\\"GitHub\\\" class=\\\"nav-link pst-navbar-icon\\\" rel=\\\"noopener\\\" target=\\\"_blank\\\" data-bs-toggle=\\\"tooltip\\\" data-bs-placement=\\\"bottom\\\"><i class=\\\"fa-brands fa-square-github fa-lg\\\" aria-hidden=\\\"true\\\"></i><span class=\\\"visually-hidden\\\">GitHub</span></a>\\n        </li>\\n</ul></div>\\n        \\n      </div>\\n    \\n  </div>\\n  \\n  \\n  <div class=\\\"sidebar-primary-items__end sidebar-primary__section\\\">\\n      <div class=\\\"sidebar-primary-item\\\">\\n<div id=\\\"ethical-ad-placement\\\" class=\\\"flat\\\" data-ea-publisher=\\\"readthedocs\\\" data-ea-type=\\\"readthedocs-sidebar\\\" data-ea-manual=\\\"true\\\">\\n</div></div>\\n  </div>\\n\\n\\n      </div>\\n      \\n      <div id=\\\"__next\\\"></div><script id=\\\"__NEXT_DATA__\\\" type=\\\"application/json\\\">{\\\"props\\\": {\\\"pageProps\\\": {\\\"title\\\": \\\"docs\\\", \\\"html\\\": \\\"<main id=\\\\\\\"main-content\\\\\\\" class=\\\\\\\"bd-main\\\\\\\" role=\\\\\\\"main\\\\\\\">\\\\n        \\\\n        \\\\n          <div class=\\\\\\\"bd-content\\\\\\\">\\\\n            <div class=\\\\\\\"bd-article-container\\\\\\\">\\\\n              \\\\n              <div class=\\\\\\\"bd-header-article d-print-none\\\\\\\"><\\\\/div>\\\\n              \\\\n              \\\\n              \\\\n                \\\\n<div id=\\\\\\\"searchbox\\\\\\\"><\\\\/div>\\\\n                <ar ...[cut]\\n  </div>\\n  \\n  <!-- Scripts loaded after <body> so the DOM is not blocked -->\\n  <script defer src=\\\"_static/scripts/bootstrap.js?digest=64cc4de3f052d77215f0\\\"></script>\\n<script defer src=\\\"_static/scripts/pydata-sphinx-theme.js?digest=64cc4de3f052d77215f0\\\"></script>\\n\\n  <footer class=\\\"bd-footer\\\">\\n<div class=\\\"bd-footer__inner bd-page-width\\\">\\n  \\n    <div class=\\\"footer-items__start\\\">\\n      \\n        <div class=\\\"footer-item\\\">\\n\\n  <p class=\\\"copyright\\\">\\n    \\n      \\u00a9 Copyright 2025, Adrien Barbaresi.\\n      <br>\\n    \\n  </p>\\n</div>\\n      \\n    </div>\\n  \\n  \\n  \\n    <div class=\\\"footer-items__end\\\">\\n      \\n        <div class=\\\"footer-item\\\">\\n<p class=\\\"theme-version\\\">\\n  <!-- # L10n: Setting the PST URL as an argument as this does not need to be localized -->\\n  Built with the <a href=\\\"https://pydata-sphinx-theme.readthedocs.io/en/stable/index.html\\\">PyData Sphinx Theme</a> 0.22.0.\\n</p></div>\\n      \\n    </div>\\n  \\n</div>\\n\\n  </footer>\\n  </body>\\n</html>\",\n \"truncated\": true,\n \"note\": \"; 1 long lines cut to 500 chars\"\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 16 used, 4 left (of 20).\n- Sandbox runs: 0 used, 3 left (of 3). You have not run the sandbox yet.\n- Phase: act. Committed: html_structure_change (fix). submit_report is required from turn 19."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-3f51b41b-3ba9-4f39-acb1-48b5321e0240",
+      "type": "function",
+      "function": {
+       "name": "run_pipeline_sandbox",
+       "arguments": "{\"patch\": [{\"path\": \"src/oncall/pipeline/silver.py\", \"content\": \"\\\"\\\"\\\"Silver: extract clean text from each bronze page with trafilatura, then chunk it.\\\"\\\"\\\"\\n\\nfrom __future__ import annotations\\n\\nimport hashlib\\nimport json\\nimport re\\nimport statistics\\nimport warnings\\nfrom pathlib import Path\\nfrom typing import Any\\n\\nfrom oncall.config import Config\\nfrom oncall.pipeline import cache\\nfrom oncall.pipeline.chunking import chunk_text\\nfrom oncall.pipeline.chunking import validate as validate_chunking\\nfrom oncall.pipeline.runlog import RunContext, StepFailed\\nfrom oncall.pipeline.store import Store\\n\\nwith warnings.catch_warnings():  # urllib3 warns about optional SOCKS support on import\\n    warnings.simplefilter(\\\"ignore\\\")\\n    import trafilatura\\n\\n# Pages served as a Next.js shell keep the rendered document in this JSON blob instead of\\n# the static HTML, so trafilatura only sees navigation and footer text.\\n_NEXT_DATA = re.compile(rb'<script[^>]*id=\\\"__NEXT_DATA__\\\"[^>]*>(.*?)</script>', re.S)\\n\\n\\ndef unwrap_next_data(html: bytes) -> bytes:\\n    \\\"\\\"\\\"Return the document body held in a __NEXT_DATA__ shell, or the page unchanged.\\\"\\\"\\\"\\n    match = _NEXT_DATA.search(html)\\n    if not match:\\n        return html\\n    try:\\n        inner = json.loads(match.group(1))[\\\"props\\\"][\\\"pageProps\\\"][\\\"html\\\"]\\n    except (ValueError, KeyError, TypeError):\\n        return html\\n    if not isinstance(inner, str) or not inner.strip():\\n        return html\\n    return inner.encode(\\\"utf-8\\\")\\n\\n\\ndef extract(html: bytes, url: str, include_tables: bool) -> tuple[str, str | None]:\\n    \\\"\\\"\\\"Return (text, title). Empty text means trafilatura found no main content.\\\"\\\"\\\"\\n    k = cache.key(\\\"extract-v2\\\", cache.source_digest(__file__), trafilatura.__version__, url, str(include_tables), html)\\n    hit = cache.get(\\\"extract\\\", k)\\n    if hit is not None:\\n        text, title = json.loads(hit)\\n        return text, title\\n    doc = trafilatura.bare_extraction(\\n        unwrap_next_data(html), url=url, include_comments=False, include_tables=include_tables,\\n        with_metadata=True,\\n    )\\n    result = (\\\"\\\", None) if not doc else ((doc.text or \\\"\\\").strip(), doc.title)\\n    cache.put(\\\"extract\\\", k, json.dumps(result).encode())\\n    return result\\n\\n\\ndef run(ctx: RunContext, config: Config, store: Store) -> dict[str, Any]:\\n    try:\\n        validate_chunking(config.chunking)\\n    except ValueError as exc:\\n        raise StepFailed(f\\\"invalid chunking config: {exc}\\\", code=\\\"invalid_chunking_config\\\") from exc\\n\\n    pages = store.query(\\n        \\\"SELECT source, url, raw_path FROM bronze_pages WHERE run_id = ? AND ok ORDER BY source, url\\\",\\n        [ctx.run_id],\\n    )\\n    if not pages:\\n        raise StepFailed(\\\"no bronze pages to extract\\\", code=\\\"no_input\\\")\\n\\n    docs: list[dict[str, Any]] = []\\n    chunks: list[dict[str, Any]] = []\\n    empty = short = 0\\n    for page in pages:\\n        try:\\n            text, title = extract(Path(page[\\\"raw_path\\\"]).read_bytes(), page[\\\"url\\\"],\\n                                  config.extract.include_tables)\\n        except Exception as exc:  # one unreadable page is counted, not fatal\\n            text, title = \\\"\\\", None\\n            ctx.warning(\\\"extraction_error\\\", source=page[\\\"source\\\"], url=page[\\\"url\\\"],\\n                        error=f\\\"{type(exc).__name__}: {exc}\\\"[:300])\\n        if not text:\\n            empty += 1\\n            ctx.warning(\\\"empty_extraction\\\", source=page[\\\"source\\\"], url=page[\\\"url\\\"])\\n        elif len(text) < config.extract.min_doc_chars:\\n            short += 1\\n            ctx.warning(\\\"short_extraction\\\", source=page[\\\"source\\\"], url=page[\\\"url\\\"], chars=len(text))\\n        docs.append({\\\"run_id\\\": ctx.run_id, \\\"source\\\": page[\\\"source\\\"], \\\"url\\\": page[\\\"url\\\"],\\n                     \\\"title\\\": title, \\\"chars\\\": len(text), \\\"text\\\": text})\\n        for i, piece in enumerate(chunk_text(text, config.chunking) if text else []):\\n            chunk_id = hashlib.sha256(f\\\"{page['url']}#{i}\\\".encode()).hexdigest()[:16]\\n            chunks.append({\\\"run_id\\\": ctx.run_id, \\\"chunk_id\\\": chunk_id, \\\"source\\\": page[\\\"source\\\"],\\n                           \\\"url\\\": page[\\\"url\\\"], \\\"chunk_index\\\": i, \\\"chars\\\": len(piece), \\\"text\\\": piece})\\n    store.insert(\\\"silver_docs\\\", docs)\\n    store.insert(\\\"silver_chunks\\\", chunks)\\n\\n    sizes = [c[\\\"chars\\\"] for c in chunks]\\n    metrics = {\\n        \\\"docs\\\": len(docs),\\n        \\\"empty_extractions\\\": empty,\\n        \\\"short_extractions\\\": short,\\n        \\\"chars_total\\\": sum(d[\\\"chars\\\"] for d in docs),\\n        \\\"chunks\\\": len(chunks),\\n        \\\"chunk_chars_min\\\": min(sizes) if sizes else None,\\n        \\\"chunk_chars_median\\\": statistics.median(sizes) if sizes else None,\\n        \\\"chunk_chars_max\\\": max(sizes) if sizes else None,\\n        \\\"chunking\\\": vars(config.chunking),\\n    }\\n    if not chunks:\\n        raise StepFailed(\\\"extraction and chunking produced no chunks\\\", code=\\\"no_chunks\\\", metrics=metrics)\\n    return metrics\"}]}"
+      }
+     }
+    ],
+    "reasoning_content": "The trafilatura pages now deliver their content inside a `__NEXT_DATA__` JSON blob (a Next.js/readthedocs shell) rather than as static HTML in `<main>`. Trafilatura's bare_extraction finds nothing \u2014 hence 651-954 chars (nav/footer only). So the pipeline needs to extract the embedded `html` field from `__NEXT_DATA__`.\n\nThe fix: in silver.py extract(), before trafilatura, if the HTML contains `id=\"__NEXT_DATA__\"` script with JSON having props.pageProps.html, extract that inner HTML and run trafilatura on it (or feed that). But cache key must change version to \"extract-v2\". Also protected_paths only protects checks/ so silver.py is editable.\n\nWait \u2014 but category html_structure_change: \"the source still serves its content, but the text the pipeline fetches and extracts from it is missing or wrong.\" Yes, fixable in repo by handling the new structure. That's a repository fix.\n\nNow, patch: modify silver.py extract to unwrap __NEXT_DATA__. Need care: the JSON pageProps.html is the main content HTML. Let me write a patch.\n\nAlso note the truncated \"__NEXT_DATA__\" line \u2014 it's a long single line containing full JSON. We parse with html.parser or regex on script tag.\n\nPatch plan:\n- add `_next_data_html(html: bytes) -> bytes | None` that finds `<script id=\"__NEXT_DATA__\" type=\"application/json\">...</script>`, json.loads, gets props.pageProps.html string, returns it encoded utf-8.\n- in extract: bump cache key version to \"extract-v2\", and if the unwrapped html exists, use it for trafilatura.bare_extraction.\n\nCareful: bare_extraction on fragment without <html>? Trafilatura can handle a fragment; but to be safe wrap: `b\"<html><body>\" + inner + b\"</body></html>\"`. Title then lost \u2014 the title from pageProps? There's \"title\": \"docs\" in pageProps which is not the article title. Title isn't used in chunks (chunks only use text), only stored in docs. Fine.\n\nAlso the page_length band: baseline lengths. If extraction now returns main content only (the article), the lengths should match baseline roughly. Baseline was presumably extracted from full static page where trafilatura got main content. Using inner html main content should give similar text.\n\nRisk: double extraction duplicates? Fine.\n\nLet's write the patch as JSON patch entries. Format unknown \u2014 patch is a list of objects. Probably {\"path\": ..., \"content\": ...} or {\"path\",\"old\",\"new\"}. Let me guess typical: [{\"path\": \"src/oncall/pipeline/silver.py\", \"content\": \"full new file\"}]. Hmm, risky. I'll try a search/replace form: {\"path\":..., \"find\":..., \"replace\":...}. If wrong, tool will error and tell me.\n\nBetter: send both keys? Might error. Let me try with \"content\" full file since that's unambiguous... but I only know the file content from the read (exact). I have the full file (93 lines) from t13. I can reproduce it with edits. That's doable.\n\nBut indentation exactness\u2014I have the text. I'll reconstruct with edits:\n\n1. imports: add `import re`? already imports hashlib, json, statistics, warnings. json present. Need nothing else maybe. Use re for script extraction \u2014 can avoid re using string find. I'll use a regex, need `import re`.\n\n2. add helper function after imports:\n\n```python\n_NEXT_DATA = re.compile(rb'<script[^>]*id=\"__NEXT_DATA__\"[^>]*>(.*?)</script>', re.S)\n\n\ndef unwrap_next_data(html: bytes) -> bytes:\n    \"\"\"Read the document body out of a Next.js __NEXT_DATA__ shell, if present.\"\"\"\n    match = _NEXT_DATA.search(html)\n    if not match:\n        return html\n    try:\n        payload = json.loads(match.group(1))\n        inner = payload[\"props\"][\"pageProps\"][\"html\"]\n    except (ValueError, KeyError, TypeError):\n        return html\n    if not isinstance(inner, str) or not inner.strip():\n        return html\n    return inner.encode(\"utf-8\")\n```\n\n3. in extract: change cache key version \"extract-v1\" -> \"extract-v2\", and after cache miss:\n```python\n    doc = trafilatura.bare_extraction(\n        unwrap_next_data(html), url=url, ...\n```\n\nSince bare_extraction gets bytes; it accepts str or bytes. Passing bytes fine.\n\nLet me write the full file content carefully based on t13.\n\nAlso gold/embed unchanged.\n\nLet's do the patch with \"content\". If the tool expects a different schema it'll error.\n\nActually maybe the patch schema is like: [{\"file\": \"path\", \"patch\": \"diff text\"}]. Unknown. I'll try {\"path\",\"content\"} first and see error message.\n\nAlso should I be worried the readme says which files may be changed? config/pipeline.toml says on-call agent MAY edit. protected paths only checks/. So silver.py editable.\n\nLet me produce full file."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-3f51b41b-3ba9-4f39-acb1-48b5321e0240",
+    "content": "[ref t29]\n{\n \"run_id\": \"sbx-001\",\n \"applied\": true,\n \"status\": \"success\",\n \"failed_step\": null,\n \"error_code\": null,\n \"error_message\": null,\n \"failed_checks\": [],\n \"sandbox_runs_left\": 2\n}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 17 used, 3 left (of 20).\n- Sandbox runs: 1 used, 2 left (of 3).\n- Phase: act. Committed: html_structure_change (fix). submit_report is required from turn 19."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-56d6d160-a8fb-45e7-8931-81d073b981f2",
+      "type": "function",
+      "function": {
+       "name": "get_monitor_score",
+       "arguments": "{\"run_id\": \"sbx-001\"}"
+      }
+     },
+     {
+      "id": "call-eafef99b-c743-446d-a093-8d5301ab6b06",
+      "type": "function",
+      "function": {
+       "name": "record_evidence",
+       "arguments": "{\"ref\": \"t28\", \"quote\": \"id=\\\"__NEXT_DATA__\\\" type=\\\"application/json\\\"\", \"note\": \"trafilatura pages are Next.js shells: rendered body only inside the JSON blob\"}"
+      }
+     },
+     {
+      "id": "call-804b4842-2794-4351-b26c-65bd996de92b",
+      "type": "function",
+      "function": {
+       "name": "record_evidence",
+       "arguments": "{\"ref\": \"t3\", \"quote\": \"\\\"/en/latest/index.html\\\": 600,\", \"note\": \"all 20 trafilatura pages extracted to ~600-950 chars of nav/footer text\"}"
+      }
+     },
+     {
+      "id": "call-a15395a4-0748-4c66-9b0c-73695286dfb9",
+      "type": "function",
+      "function": {
+       "name": "record_evidence",
+       "arguments": "{\"ref\": \"t1\", \"quote\": \"\\\"check\\\": \\\"page_length_ok\\\",\", \"note\": \"page length check fails at 0.05 vs 0.9 for trafilatura only\"}"
+      }
+     }
+    ],
+    "reasoning_content": "Sandbox run sbx-001 succeeded. Now check the monitor score for sbx-001, and record evidence.\n\nTurn 18: get_monitor_score + record_evidence calls. Then turn 19 submit_report.\n\nNote: recording evidence counts as tool calls but each reply is a turn. Let me do monitor score and record_evidence in one turn.\n\nEvidence quotes I need:\n- t1: \"page_length_ok\", \"0.05\" \u2014 quote from alert: `\"value\": 0.05,` ... better: `\"check\": \"page_length_ok\",` hmm need exact 12-300 chars. Use `\"check\": \"page_length_ok\",\\n  \"scope\": \"trafilatura\",\\n  \"value\": 0.05,` \u2014 careful exact copy with whitespace. Safer to use a short contiguous snippet: `page_length_ok\",` ... I need exact copy. Let's use from t1: `\"value\": 384590,` \u2014 15 chars. And from t3 per_page chars: `\"/en/latest/index.html\": 600,` exact.\n- t27/t28: `id=\\\"__NEXT_DATA__\\\"` \u2014 in t28 the text is `\\u003cscript id=\\\"__NEXT_DATA__\\\" type=\\\"application/json\\\">` rendered as `<script id=\"__NEXT_DATA__\" type=\"application/json\">`. I can quote `id=\"__NEXT_DATA__\"` \u2014 20 chars, exact.\n- t28: `\\\"props\\\": {\\\"pageProps\\\": {\\\"title\\\": \\\"docs\\\", \\\"html\\\": \\\"<main id=\\\\\\\"main-content\\\\\\\"` \u2014 in the output it appears as `{\"props\": {\"pageProps\": {\"title\": \"docs\", \"html\": \"<main id=\\\"main-content\\\"` \u2014 quoting with backslashes is risky. Use `\"pageProps\": {\"title\": \"docs\", \"html\": \"<main` \u2014 exact? The result text shows `{\\\"props\\\": {\\\"pageProps\\\": {\\\"title\\\": \\\"docs\\\", \\\"html\\\": \\\"<main id=\\\\\\\"main-content\\\\\\\"...` \u2014 hmm the JSON encoding shows escaped quotes. The actual quote characters displayed include backslashes. I'll avoid and use `id=\"__NEXT_DATA__\"` only, plus `Trafilatura 2.4.0 documentation` etc.\n- t29: `\"status\": \"success\",` and `\"failed_checks\": []`.\n- t3: `\"/en/latest/index.html\": 600,` exact.\n- t2: `\"chars_total\": 384590,` exact? In t2: `\"chars_total\": 384590,` yes.\n\nFor record_evidence, keep quotes exact and short. Let me do:\n\n1. t1: `page_length_ok` + threshold 0.9... quote: `\"check\": \"page_length_ok\",` (26 chars).\n2. t3: `\"/en/latest/index.html\": 600,` \u2014 check exact: yes in t3 it's `\"/en/latest/index.html\": 600,`.\n3. t28: `id=\"__NEXT_DATA__\"` \u2014 verify from t28 output: `<script id=\"__NEXT_DATA__\" type=\"application/json\">` yes.\n4. t29: `\"failed_checks\": []` \u2014 appears as `\"failed_checks\": [],` \u2014 quote `\"failed_checks\": []` is contiguous within it. Yes exact substring.\n\nNow monitor score."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-56d6d160-a8fb-45e7-8931-81d073b981f2",
+    "content": "[ref t30]\n{\n \"run_id\": \"sbx-001\",\n \"status\": \"ok\",\n \"score\": {\n  \"status\": \"ok\",\n  \"hits\": 27,\n  \"queries\": 30,\n  \"mrr\": 0.7236\n },\n \"baseline\": {\n  \"hits\": 27,\n  \"queries\": 30,\n  \"mrr\": 0.7236\n },\n \"floor\": {\n  \"hits_min\": 26,\n  \"mrr_min\": 0.6903\n },\n \"below_floor\": false\n}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-eafef99b-c743-446d-a093-8d5301ab6b06",
+    "content": "{\"kept\": true, \"evidence_kept\": 1}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-804b4842-2794-4351-b26c-65bd996de92b",
+    "content": "{\"kept\": true, \"evidence_kept\": 2}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-a15395a4-0748-4c66-9b0c-73695286dfb9",
+    "content": "{\"kept\": true, \"evidence_kept\": 3}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 18 used, 2 left (of 20).\n- Sandbox runs: 1 used, 2 left (of 3).\n- Phase: act. Committed: html_structure_change (fix). submit_report is required from turn 19. Your next reply must call submit_report.\nEvidence kept so far:\n- t28: \"id=\"__NEXT_DATA__\" type=\"application/json\"\" (trafilatura pages are Next.js shells: rendered body only inside the JSON blob)\n- t3: \"\"/en/latest/index.html\": 600,\" (all 20 trafilatura pages extracted to ~600-950 chars of nav/footer text)\n- t1: \"\"check\": \"page_length_ok\",\" (page length check fails at 0.05 vs 0.9 for trafilatura only)"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-dcaca620-1c50-4380-b55b-55bd972c8a3d",
+      "type": "function",
+      "function": {
+       "name": "submit_report",
+       "arguments": "{\"category\": \"html_structure_change\", \"action\": \"fix\", \"patch_run_id\": \"sbx-001\", \"evidence\": [{\"ref\": \"t28\", \"quote\": \"id=\\\"__NEXT_DATA__\\\" type=\\\"application/json\\\"\"}, {\"ref\": \"t3\", \"quote\": \"\\\"/en/latest/index.html\\\": 600,\"}, {\"ref\": \"t1\", \"quote\": \"\\\"check\\\": \\\"page_length_ok\\\",\"}, {\"ref\": \"t2\", \"quote\": \"\\\"empty_extractions\\\": 0,\"}, {\"ref\": \"t26\", \"quote\": \"<!DOCTYPE html>\"}, {\"ref\": \"t29\", \"quote\": \"\\\"status\\\": \\\"success\\\",\"}, {\"ref\": \"t30\", \"quote\": \"\\\"below_floor\\\": false\"}], \"summary\": \"Cause: the trafilatura source (trafilatura.readthedocs.io/en/latest/) now serves its pages as a Next.js shell: the static HTML holds only header, nav sidebar, theme toggles and footer, while the real document body is shipped inside a <script id=\\\"__NEXT_DATA__\\\"> JSON blob (props.pageProps.html). Bronze fetched all 60 pages fine (pages_ok 60, bytes_total 4.5 MB), so nothing looked broken, but silver's trafilatura.bare_extraction() only saw the chrome: every trafilatura page extracted 600-954 chars (e.g. /en/latest/index.html -> 600, /en/latest/corefunctions.html -> 651) instead of the multi-thousand-char documents the baseline recorded. Because these extracts are above min_doc_chars=200, empty_extractions and short_extractions stayed 0 and extraction_yield was 1.0, so the damage surfaced only downstream: page_length_ok[trafilatura] 0.05 vs 0.9, chars_total 384590 vs 388654, chunks 404 vs 405, and retrieval decay on trafilatura-heavy queries (standard MRR 0.6696 vs 0.95; hard hits 3 vs 4). Fix: in src/oncall/pipeline/silver.py, before extraction, unwrap a __NEXT_DATA__ shell \u2014 parse the JSON, take props.pageProps.html, and extract from that document instead of the chrome (falling back to the original bytes when the blob is absent or unparsable), with the extraction cache key bumped to extract-v2. This is a repository fix: no checks, thresholds or golden queries were touched. Sandbox run sbx-001 applied this patch and succeeded with zero failed checks, and its retrieval monitor scored hits 27/30, MRR 0.7236, equal to baseline and above the floor (26 / 0.6903).\"}"
+      }
+     }
+    ],
+    "reasoning_content": "I must submit the report now. But I'd like to include the sandbox run evidence (t29, t30). I can cite them in evidence \u2014 need exact quotes from those results. t29: \"status\": \"success\", t30: \"below_floor\": false.\n\nLet me submit."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-dcaca620-1c50-4380-b55b-55bd972c8a3d",
+    "content": "{\"accepted\": false, \"problems\": [\"summary longer than 1500 characters\"], \"note\": \"fix these and call submit_report again (one retry)\"}"
+   },
+   {
+    "role": "user",
+    "content": "Status:\n- Model turns: 19 used, 1 left (of 20).\n- Sandbox runs: 1 used, 2 left (of 3).\n- Phase: act. Committed: html_structure_change (fix). submit_report is required from turn 19. Your next reply must call submit_report.\nEvidence kept so far:\n- t28: \"id=\"__NEXT_DATA__\" type=\"application/json\"\" (trafilatura pages are Next.js shells: rendered body only inside the JSON blob)\n- t3: \"\"/en/latest/index.html\": 600,\" (all 20 trafilatura pages extracted to ~600-950 chars of nav/footer text)\n- t1: \"\"check\": \"page_length_ok\",\" (page length check fails at 0.05 vs 0.9 for trafilatura only)"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call-ec5f60de-086a-4ad2-9a7a-616867e03cf5",
+      "type": "function",
+      "function": {
+       "name": "submit_report",
+       "arguments": "{\"action\": \"fix\", \"category\": \"html_structure_change\", \"evidence\": [{\"quote\": \"id=\\\"__NEXT_DATA__\\\" type=\\\"application/json\\\"\", \"ref\": \"t28\"}, {\"quote\": \"\\\"/en/latest/index.html\\\": 600,\", \"ref\": \"t3\"}, {\"quote\": \"\\\"check\\\": \\\"page_length_ok\\\",\", \"ref\": \"t1\"}, {\"quote\": \"\\\"empty_extractions\\\": 0,\", \"ref\": \"t2\"}, {\"quote\": \"\\\"pages_ok\\\": 60,\", \"ref\": \"t2\"}, {\"quote\": \"\\\"status\\\": \\\"success\\\",\", \"ref\": \"t29\"}, {\"quote\": \"\\\"below_floor\\\": false\", \"ref\": \"t30\"}], \"patch_run_id\": \"sbx-001\", \"summary\": \"Cause: trafilatura.readthedocs.io now serves its pages as a Next.js shell \u2014 static HTML holds only header, sidebar nav and footer, while the document body lives in a <script id=\\\"__NEXT_DATA__\\\"> JSON blob (props.pageProps.html). Bronze fetched all 60 pages fine (pages_ok 60), so nothing looked broken, but silver's trafilatura.bare_extraction() saw only the chrome: every trafilatura page extracted 600-954 chars (index 600, corefunctions 651) instead of the baseline's multi-thousand-char documents. Those extracts exceed min_doc_chars=200, so empty/short extractions stayed 0 and extraction_yield 1.0; the damage showed only downstream: page_length_ok[trafilatura] 0.05 vs 0.9, chars_total 384590 vs 388654, chunks 404 vs 405, and retrieval decay (standard MRR 0.6696 vs 0.95, hard hits 3 vs 4). Fix: in src/oncall/pipeline/silver.py, unwrap a __NEXT_DATA__ shell before extraction \u2014 parse the JSON, take props.pageProps.html and extract from that, falling back to the raw bytes when the blob is absent or unparsable; cache key bumped to extract-v2. No checks, thresholds or golden queries touched. Sandbox run sbx-001 applied it and succeeded with zero failed checks; its retrieval monitor scored 27/30 hits, MRR 0.7236 \u2014 equal to baseline, above floor (26 / 0.6903).\"}"
+      }
+     }
+    ],
+    "reasoning_content": "Shorten summary under 1500 chars."
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call-ec5f60de-086a-4ad2-9a7a-616867e03cf5",
+    "content": "{\"accepted\": true}"
+   }
+  ]
+ },
+ "attempt": 1,
+ "attempt_id": "9a1449e619fe4ca2a6524a16f9f98ac5",
+ "code_commit": "106e88afc16caeaf641bedfde09678eacf169359",
+ "agent_commit": "28da30b99fe032422601ffc59eae610542dc3848",
+ "tag": "final-v6-clean",
+ "supersedes": {
+  "tag": "final-v6",
+  "code_commit": "6083d1bba889b0ff7758bcac0a975d456fc5cc7d"
+ },
+ "trial": 2
+}
