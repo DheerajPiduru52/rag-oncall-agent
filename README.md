@@ -17,28 +17,19 @@ By Dheeraj Piduru · [Portfolio](https://dheerajpiduru.online) ·
 ## How it fits together
 
 ```mermaid
-flowchart TB
+flowchart LR
   subgraph EVAL["Evaluated path: 40 injected failures, 3 trials each"]
-    direction TB
-    HA["Failure harness<br/>breaks a copy of the pipeline"] --> RUN["Pipeline run<br/>bronze, silver, gold, checks"]
-    RUN --> AL["Alert<br/>failed step, failed checks<br/>or monitor drop"]
-    AL --> AGENT
-    subgraph AGENT["Agent"]
-      direction LR
-      I[investigate] --> H[commit hypothesis] --> A[act] --> R[report]
-    end
-    TOOLS["MCP tools<br/>logs, checks, code, commits,<br/>monitor score"] <--> AGENT
-    SB["Sandbox<br/>re-runs the pipeline with a patch"] <--> AGENT
-    R --> OUT["Fix, escalation or handoff"]
-    OUT --> HV["Scoring: visible checks, the case's own check<br/>and hidden verification the agent never sees"]
+    direction LR
+    HA["Failure harness<br/>breaks a copy<br/>of the pipeline"] --> RUN["Pipeline run<br/>bronze, silver,<br/>gold, checks"] --> AL["Alert"] --> AG["Agent<br/>1 investigate<br/>2 commit hypothesis<br/>3 act<br/>4 report"] --> OUT["Fix, escalation<br/>or handoff"] --> SC["Scoring<br/>visible checks,<br/>the case's own check,<br/>hidden verification"]
+    TOOLS["MCP tools<br/>logs, checks, code,<br/>commits, monitor score"] <--> AG
+    SB["Sandbox<br/>re-runs the pipeline<br/>with a patch"] <--> AG
   end
   subgraph LIVE["Daily run on GitHub Actions"]
-    direction TB
+    direction LR
     DP["Pipeline run<br/>bronze, silver, gold, checks"] --> HIST["Run history"]
   end
-  DP -. "demonstrated once, started by hand" .-> AGENT
-  OUT -. "live mode only" .-> PR["Pull request on a demo branch"]
-  PR -.-> HR["Human review"]
+  DP -. "demonstrated once,<br/>started by hand" .-> AG
+  OUT -. "live mode only" .-> PR["Pull request<br/>on a demo branch"] -.-> HR["Human review"]
 ```
 
 ## Results
