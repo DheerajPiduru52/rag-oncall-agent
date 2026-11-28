@@ -18,18 +18,16 @@ By Dheeraj Piduru · [Portfolio](https://dheerajpiduru.online) ·
 
 ```mermaid
 flowchart LR
+  subgraph LIVE["Daily, on GitHub Actions"]
+    DP["Pipeline run"] --> HIST["Run history"]
+  end
   subgraph EVAL["Evaluated path: 40 injected failures, 3 trials each"]
-    direction LR
-    HA["Failure harness<br/>breaks a copy<br/>of the pipeline"] --> RUN["Pipeline run<br/>bronze, silver,<br/>gold, checks"] --> AL["Alert"] --> AG["Agent<br/>1 investigate<br/>2 commit hypothesis<br/>3 act<br/>4 report"] --> OUT["Fix, escalation<br/>or handoff"] --> SC["Scoring<br/>visible checks,<br/>the case's own check,<br/>hidden verification"]
-    TOOLS["MCP tools<br/>logs, checks, code,<br/>commits, monitor score"] <--> AG
-    SB["Sandbox<br/>re-runs the pipeline<br/>with a patch"] <--> AG
+    HA["Harness breaks<br/>the pipeline"] --> AL["Run fails:<br/>alert"] --> AG["Agent<br/>investigate, commit<br/>hypothesis, act, report"] --> OUT["Fix, escalation<br/>or handoff"] --> SC["Scored, incl.<br/>hidden verification"]
+    TOOLS["MCP tools"] <--> AG
+    SB["Sandbox<br/>patch + re-run"] <--> AG
   end
-  subgraph LIVE["Daily run on GitHub Actions"]
-    direction LR
-    DP["Pipeline run<br/>bronze, silver, gold, checks"] --> HIST["Run history"]
-  end
-  DP -. "demonstrated once,<br/>started by hand" .-> AG
-  OUT -. "live mode only" .-> PR["Pull request<br/>on a demo branch"] -.-> HR["Human review"]
+  DP -.-> HAND(["live mode: demonstrated once,<br/>started by hand"]) -.-> AG
+  OUT -. "live mode only" .-> PR["Pull request"] -.-> HR["Human review"]
 ```
 
 ## Results
