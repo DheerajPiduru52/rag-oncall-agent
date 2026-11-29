@@ -3,7 +3,7 @@
 Fixed before day 1. After it is committed, this file is not edited; anything learned during the trial
 goes into the results, not here. `PROTOCOL.md` is unchanged and does not govern the trial.
 
-- **Live code used:** commit `a7b7287` (`src/oncall/live/`,
+- **Live code used:** commit `f0b1a0b` (`src/oncall/live/`, `src/oncall/pipeline/history.py`,
   `.github/workflows/pipeline.yml`, `.github/workflows/drill.yml`). The agent is the frozen v6 from the
   evaluation: same prompt, graph and caps (at most 20 model turns, 3 sandbox runs and 1,200 seconds
   per incident), same model.
