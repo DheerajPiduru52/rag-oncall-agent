@@ -730,8 +730,8 @@ explains this, and `tests/test_smoke_gate.py` checks it.
 
 ## Next steps
 
-- **The live trial (in progress).** From 7 December 2026 to 5 January 2027 the agent is connected
-  to the daily run: when the pipeline fails, the failed run is replayed in a sandbox and the agent
+- **The live trial.** A 30-day live trial runs from 30 November to 29 December 2026, with the
+  agent connected to the daily run: when the pipeline fails, the failed run is replayed in a sandbox and the agent
   opens a pull request or an issue for review. Weekly drills run on tuning cases. What is counted
   was fixed in advance in [LIVE_TRIAL.md](LIVE_TRIAL.md); the counts are on the scoreboard. The
   daily workflow still does not run the retrieval monitor. Before the trial, live mode was run

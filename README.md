@@ -2,10 +2,10 @@
 
 An LLM on-call agent for a small RAG ingestion pipeline. Given a failed run, it works out why, then
 either proposes a tested fix for a human to review or escalates. It is evaluated on 40 failures
-injected into the pipeline. The pipeline itself runs daily, and the agent is connected to that run
-for a 30-day live trial started 7 December 2026; the counts so far are on the
-[scoreboard](https://dheerajpiduru52.github.io/rag-oncall-agent/#trial), and what is counted was fixed
-in advance in [docs/LIVE_TRIAL.md](docs/LIVE_TRIAL.md).
+injected into the pipeline. The pipeline itself runs daily, and a 30-day live trial runs from
+30 November to 29 December 2026 with the agent connected to that run; counts are on the
+[scoreboard](https://dheerajpiduru52.github.io/rag-oncall-agent/), and what is counted was fixed in advance in
+[docs/LIVE_TRIAL.md](docs/LIVE_TRIAL.md).
 
 By Dheeraj Piduru · [Portfolio](https://dheerajpiduru.online) ·
 [LinkedIn](https://www.linkedin.com/in/dheerajrahulreddypiduru/) ·
@@ -41,12 +41,12 @@ flowchart TB
 
 </details>
 
-**What runs daily**, on GitHub Actions. The agent is connected to this run for a 30-day trial started
-7 December 2026; counts on the [scoreboard](https://dheerajpiduru52.github.io/rag-oncall-agent/#trial).
+**What runs daily**, on GitHub Actions. A 30-day live trial runs from 30 November to 29 December
+2026, with the agent connected to this run; counts are on the [scoreboard](https://dheerajpiduru52.github.io/rag-oncall-agent/).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/daily-dark.svg">
-  <img alt="What runs daily: the pipeline run, its checks and the run history. During the live trial started 7 December 2026, a run whose pipeline fails goes to the agent, which opens a pull request or an issue for human review." src="docs/daily-light.svg">
+  <img alt="What runs daily: the pipeline run, its checks and the run history. During the 30-day live trial, 30 November to 29 December 2026, a run whose pipeline fails goes to the agent, which opens a pull request or an issue for human review." src="docs/daily-light.svg">
 </picture>
 
 <details>
@@ -55,7 +55,7 @@ flowchart TB
 ```mermaid
 flowchart TB
   P["Pipeline run"] --> C["Checks"] --> R["Run history"]
-  C -- "if the pipeline fails<br/>(trial from 7 Dec 2026)" --> A["Agent"] --> O["Pull request or issue"] --> HR["Human review"]
+  C -- "if the pipeline fails<br/>(trial 30 Nov to 29 Dec 2026)" --> A["Agent"] --> O["Pull request or issue"] --> HR["Human review"]
 ```
 
 </details>
@@ -95,9 +95,9 @@ both final runs and the development history are in [the full report](docs/REPORT
 - **One model, through a third-party gateway** (`deepseek-v4.1-flash-free`). Other models were not
   measured. In trial 3, 213 attempts were discarded on provider 503s and re-run, so completed
   attempts may lean toward shorter runs.
-- **The live trial is 30 days of one pipeline.** The agent is connected to the daily run from
-  7 December 2026 to 5 January 2027, and real failures may be rare: a month with none is a valid
-  result. The retrieval monitor does not run daily, so a search-quality drop alone does not trigger
+- **The live trial is 30 days of one pipeline.** It runs from 30 November to 29 December 2026,
+  with the agent connected to the daily run, and real failures may be rare: a month with none is a
+  valid result. The retrieval monitor does not run daily, so a search-quality drop alone does not trigger
   the agent. Before the trial, live mode was demonstrated once on an injected failure, started by
   hand. Neither is part of the evaluation numbers, and the agent never merges anything.
 
