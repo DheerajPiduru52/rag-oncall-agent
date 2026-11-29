@@ -72,8 +72,9 @@ def forbidden_texts(root: Path = REPO_ROOT) -> dict[str, list[str]]:
     queries = []
     for f in (root / "src" / "oncall" / "monitor" / "queries.toml", root / "eval" / "hidden_queries.toml"):
         queries += [s for s in _strings(tomllib.loads(f.read_text(encoding="utf-8"))) if len(s) >= 20]
-    local = [str(Path.home()), Path.home().name, str(Path(tempfile.gettempdir())), os.environ.get("USERNAME", ""),
-             os.environ.get("USER", "")]
+    local = [str(Path.home()), str(Path(tempfile.gettempdir()))]
+    # A username is only a leak inside a path: on GitHub's servers it is "runner", an ordinary word.
+    users = {Path.home().name, os.environ.get("USERNAME", ""), os.environ.get("USER", "")}
     host = re.sub(r"^https?://", "", os.environ.get("LLM_BASE_URL", "")).split("/")[0]
     secrets = [os.environ.get("LLM_API_KEY", ""), host]
     return {"case id": [c.id for c in load_cases("dev")],
@@ -81,6 +82,7 @@ def forbidden_texts(root: Path = REPO_ROOT) -> dict[str, list[str]]:
             "harness or eval path": ["harness/", "eval/", "src/oncall/monitor/", "hidden_queries", "FROZEN.json",
                                      "cases_heldout", "chunk-0"],
             "local detail": [x for x in local if len(x) >= 3],
+            "local username": sorted(x for x in users if len(x) >= 3),
             "secret": [x for x in secrets if len(x) >= 6]}
 
 
@@ -93,9 +95,15 @@ def _present(item: str, text: str) -> bool:
     return re.search(r"(?<![A-Za-z0-9])" + re.escape(item), text, flags=re.I) is not None
 
 
+def _in_path(name: str, text: str) -> bool:
+    """A username after Users/ or home/, with either slash (C:\\Users\\name, /home/name, /Users/name)."""
+    return re.search(r"(?:^|[\\/])(?:Users|home)[\\/]+" + re.escape(name) + r"(?![A-Za-z0-9._-])",
+                     text, flags=re.I | re.M) is not None
+
+
 def privacy_problems(text: str, forbidden: dict[str, list[str]]) -> list[str]:
     out = [f"{kind}: {item[:40]!r}" for kind, items in forbidden.items() for item in items
-           if item and _present(item, text)]
+           if item and (_in_path(item, text) if kind == "local username" else _present(item, text))]
     out += [f"email address: {m!r}" for m in EMAIL.findall(text)]
     out += ["token-like string" for _ in TOKEN.findall(text)]
     return out
@@ -108,8 +116,8 @@ def privacy_problems(text: str, forbidden: dict[str, list[str]]) -> list[str]:
 # pull request description as a line break.
 
 LABEL = "demo"
-# Filled in at launch (the README and the scoreboard are not public yet).
-LINKS: dict[str, str | None] = {"README": None, "Scoreboard": None}
+LINKS: dict[str, str] = {"README": "https://github.com/DheerajPiduru52/rag-oncall-agent#readme",
+                         "Scoreboard": "https://dheerajpiduru52.github.io/rag-oncall-agent/"}
 
 # What broke, in plain words, for each category the runner can open a pull request for (fix only).
 PLAIN_BROKE = {
@@ -239,7 +247,7 @@ def body(report: dict[str, Any], before: dict[str, Any], after: dict[str, Any], 
          stats: dict[str, Any], demo_branch: str, hashes: dict[str, str]) -> str:
     """hashes: {"sandbox": the injected commit in the agent's sandbox, "branch": the same change on GitHub}."""
     tokens = (stats.get("tokens") or {}).get("total_tokens") or 0
-    links = " · ".join(f"[{k}]({v})" if v else f"{k}: link added at launch" for k, v in LINKS.items())
+    links = " · ".join(f"[{k}]({v})" for k, v in LINKS.items())
     nl = "\n"
     return f"""> **Demo, opened by the on-call agent, awaiting human review.** The failure fixed here was **injected on purpose** into the demo branch `{demo_branch}` to demonstrate live mode. This is not a production incident. The agent cannot merge, approve or close this pull request: a human decides. This run is not part of any reported metric.
 

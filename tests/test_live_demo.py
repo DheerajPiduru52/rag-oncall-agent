@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 from oncall.config import REPO_ROOT
 from oncall.live import demo_pr
@@ -77,7 +78,9 @@ def test_hash_mapping_section_and_footer_links():
     t = text()
     assert "## Commit hashes (added by the runner)" in t
     assert "The injected commit is `2ff1cce` in the sandbox and 68f2e44 on this branch: the same change." in t
-    assert "README: link added at launch" in t and "Scoreboard: link added at launch" in t
+    assert "link added at launch" not in t
+    assert ("[README](https://github.com/DheerajPiduru52/rag-oncall-agent#readme) · "
+            "[Scoreboard](https://dheerajpiduru52.github.io/rag-oncall-agent/)") in t
 
 
 def test_description_passes_the_scan_and_the_scan_catches_leaks():
@@ -89,6 +92,24 @@ def test_description_passes_the_scan_and_the_scan_catches_leaks():
                  "ghp_" + "a" * 30):
         assert demo_pr.privacy_problems(text() + "\n" + leak, forbidden), leak
     assert demo_pr.privacy_problems("retrieval/ results", forbidden) == []  # not a match inside a word
+
+
+def test_the_real_local_username_is_caught_inside_a_path():
+    forbidden = demo_pr.forbidden_texts()
+    name = Path.home().name
+    assert name in forbidden["local username"]
+    for path in (f"C:\\Users\\{name}\\repo\\x.py", f"/home/{name}/work", f"/Users/{name}/Desktop",
+                 f"see c:/users/{name.upper()}/AppData"):
+        assert demo_pr.privacy_problems(text() + "\n" + path, forbidden), path
+
+
+def test_a_username_as_a_bare_word_is_not_a_leak():
+    forbidden = {"local username": ["runner"]}  # the username on GitHub's servers
+    assert "live-mode runner" in text()
+    assert demo_pr.privacy_problems(text(), forbidden) == []
+    assert demo_pr.privacy_problems("the runner opened it; runners and /home/runnerx/ too", forbidden) == []
+    assert demo_pr.privacy_problems("log at /home/runner/work/x", forbidden)
+    assert demo_pr.privacy_problems("C:\\Users\\runner\\x", forbidden)
 
 
 def test_runner_never_merges_approves_or_closes_and_targets_the_demo_branch():
