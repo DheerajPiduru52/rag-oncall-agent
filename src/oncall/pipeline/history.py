@@ -34,7 +34,7 @@ def checks_of(meta: dict[str, Any] | None) -> tuple[int | None, int | None]:
 
 def entry(meta: dict[str, Any] | None, *, actions_run_id: str, event: str, commit: str, pipeline_step: str,
           summary_step: str | None, job: str, started_utc: str | None = None, cause: str | None = None,
-          cause_prefix: str | None = None) -> dict:
+          cause_prefix: str | None = None, fallback_started_utc: str | None = None) -> dict:
     pipeline = (meta or {}).get("status") or ("not run" if pipeline_step in ("skipped", "", None) else "failed")
     passed, total = checks_of(meta)
     if cause is None:
@@ -49,7 +49,8 @@ def entry(meta: dict[str, Any] | None, *, actions_run_id: str, event: str, commi
             cause = "the job summary failed to render; the pipeline result is unaffected"
     if cause_prefix:  # e.g. a dry run that blocked a host on purpose: said first, in the same field
         cause = f"{cause_prefix}; {cause}" if cause else cause_prefix
-    started = started_utc or (meta or {}).get("started_utc") or ""
+    # With no run record (the job failed before the pipeline started), the run's creation time dates it.
+    started = started_utc or (meta or {}).get("started_utc") or fallback_started_utc or ""
     return {"date": started[:10], "started_utc": started, "actions_run_id": str(actions_run_id), "event": event,
             "commit": commit[:7], "pipeline": pipeline, "checks_passed": passed, "checks_total": total,
             "summary_step": summary_step, "job": job, "cause": cause}
@@ -85,6 +86,8 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--summary-step", default=None)
     a.add_argument("--job", required=True)
     a.add_argument("--started-utc", default=None)
+    a.add_argument("--fallback-started-utc", default=None,
+                   help="when the run record is missing: the Actions run's creation time")
     a.add_argument("--cause-prefix", default=None, help="said before the cause, e.g. for a forced dry-run failure")
     a.add_argument("--out", type=Path, default=HISTORY)
     args = p.parse_args(argv)
@@ -93,7 +96,8 @@ def main(argv: list[str] | None = None) -> int:
         meta = json.loads(args.run_json.read_text(encoding="utf-8"))
     row = entry(meta, actions_run_id=args.actions_run_id, event=args.event, commit=args.commit,
                 pipeline_step=args.pipeline_step, summary_step=args.summary_step or None, job=args.job,
-                started_utc=args.started_utc, cause_prefix=args.cause_prefix or None)
+                started_utc=args.started_utc, cause_prefix=args.cause_prefix or None,
+                fallback_started_utc=args.fallback_started_utc or None)
     added = append(row, args.out)
     print(json.dumps(row), "(added)" if added else "(already recorded)")
     return 0

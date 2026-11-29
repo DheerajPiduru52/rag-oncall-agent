@@ -343,6 +343,36 @@ def test_summary_counts(tmp_path):
     assert not before["started"] and before["day"] is None
 
 
+def test_a_run_that_never_started_the_pipeline_is_dated_by_its_creation_and_counted_once_per_slot(tmp_path):
+    root = _root(tmp_path)
+    hist = root / records.HISTORY
+    hist.parent.mkdir(parents=True)
+    # no run record: the history job dates the row by the run's creation time
+    not_run = entry(None, actions_run_id="1", event="schedule", commit="abc", pipeline_step="skipped",
+                    summary_step=None, job="failure", fallback_started_utc="2026-11-30T16:40:00Z")
+    assert not_run["started_utc"] == "2026-11-30T16:40:00Z" and not_run["pipeline"] == "not run"
+    with_record = entry({"status": "success", "started_utc": "2026-12-01T16:00:00Z"}, actions_run_id="2",
+                        event="schedule", commit="abc", pipeline_step="success", summary_step="success",
+                        job="success", fallback_started_utc="2026-12-01T15:59:00Z")
+    assert with_record["started_utc"] == "2026-12-01T16:00:00Z"   # the run record wins
+    rows = [not_run, with_record,
+            # a second scheduled run in the 1 December slot: the first one counts, this one does not
+            {"date": "2026-12-01", "started_utc": "2026-12-01T18:00:00Z", "event": "schedule", "pipeline": "failed"},
+            # a row with no time at all (older history.py): skipped, never a crash
+            {"date": "", "started_utc": "", "event": "schedule", "pipeline": "not run"}]
+    hist.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    s = records.summary(date(2026, 12, 2), root)
+    assert s["scheduled_runs"] == 2 and s["missed_runs"] == 0
+    assert s["not_run"] == 1 and s["real_failures"] == 0
+
+
+def test_the_history_job_passes_the_run_creation_time():
+    _, jobs = _jobs("pipeline.yml")
+    step = next(st for st in jobs["history"]["steps"] if "history append" in st.get("run", ""))
+    assert '--fallback-started-utc "$created"' in step["run"] and "GH_TOKEN" in step["env"]
+    assert jobs["history"]["permissions"]["actions"] == "read"
+
+
 def test_blocked_posts_and_gateway_failures_are_not_counted_as_opened_or_as_agent_runs(tmp_path):
     root = _root(tmp_path)
     _write(root, "2026-11-30-real-1", {"kind": "real", "date": "2026-11-30", "ran_agent": True, "plan": {"go": True},

@@ -212,18 +212,29 @@ def _utc(s: str) -> datetime:
     return datetime.fromisoformat(s.replace("Z", "+00:00"))
 
 
-def slot_of(h: dict[str, Any], plan: dict[str, Any]) -> date:
-    """A history row's slot day (its "date" is the day it started, which for a late run is the next day)."""
-    return slot_date(h["started_utc"], plan["daily_cron_utc"]) if h.get("started_utc") else _d(h["date"])
+def slot_of(h: dict[str, Any], plan: dict[str, Any]) -> date | None:
+    """A history row's slot day (its "date" is the day it started, which for a late run is the next day).
+    None for a row with no time at all, which cannot be placed on a day."""
+    if h.get("started_utc"):
+        return slot_date(h["started_utc"], plan["daily_cron_utc"])
+    return _d(h["date"]) if h.get("date") else None
 
 
 def summary(today: date, root: Path = REPO_ROOT) -> dict[str, Any]:
     plan = load_plan(root)
     start, end = _d(plan["start"]), _d(plan["end"])
     hh, mm = (int(x) for x in plan["daily_cron_utc"].split(":"))
-    in_window = [h for h in _history(root) if h["event"] == "schedule" and start <= slot_of(h, plan) <= end]
+    # One scheduled run per slot: if GitHub ever starts two for the same slot, the first one counts.
+    first: dict[date, dict[str, Any]] = {}
+    for h in sorted(_history(root), key=lambda r: r.get("started_utc") or ""):
+        s = slot_of(h, plan) if h["event"] == "schedule" else None
+        if s is not None and start <= s <= end and s not in first:
+            first[s] = h
+    in_window = list(first.values())
     late = []
     for h in in_window:
+        if not h.get("started_utc"):
+            continue
         due = datetime.combine(slot_of(h, plan), datetime.min.time(), UTC) + timedelta(hours=hh, minutes=mm)
         minutes = (_utc(h["started_utc"]) - due).total_seconds() / 60
         if minutes > plan["late_after_minutes"]:

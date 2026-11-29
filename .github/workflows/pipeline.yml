@@ -149,9 +149,13 @@ jobs:
       - name: Append to the history file and push
         env:
           PYTHONPATH: src   # oncall.pipeline.history needs only the standard library (runner python3 >= 3.11)
+          GH_TOKEN: ${{ github.token }}
           CAUSE_PREFIX: ${{ (github.event_name == 'workflow_dispatch' && inputs.force_fetch_failure) && 'dry run of the live trial, trafilatura.readthedocs.io blocked on the runner on purpose' || '' }}
         run: |
-          python3 -m oncall.pipeline.history append --run-json record/run.json \
+          # The run's creation time dates the row when the run record is missing (the job failed before
+          # the pipeline started); otherwise the row has no date and cannot be placed on a trial day.
+          created=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}" --jq .created_at || true)
+          python3 -m oncall.pipeline.history append --run-json record/run.json --fallback-started-utc "$created" \
             --actions-run-id "${{ github.run_id }}" --event "${{ github.event_name }}" --commit "${{ github.sha }}" \
             --pipeline-step "${{ needs.run.outputs.pipeline }}" --summary-step "${{ needs.run.outputs.summary }}" \
             --job "${{ needs.run.result }}" --cause-prefix "$CAUSE_PREFIX"
