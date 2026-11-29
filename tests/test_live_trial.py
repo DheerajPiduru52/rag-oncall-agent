@@ -312,6 +312,61 @@ def test_publish_refuses_a_post_the_agent_job_did_not_scan(tmp_path):
         trial.cmd_publish(args)
 
 
+@pytest.mark.parametrize("kind", ["real", "drill"])
+def test_publish_opens_the_pull_request_with_a_body_file_gh_can_read(tmp_path, monkeypatch, kind):
+    """End to end through _publish with a local origin: every git call is real, gh is stubbed. The body
+    file must be readable from the worktree gh runs in, with --out given as a relative path."""
+    import subprocess
+    git = ["git", "-c", "user.name=t", "-c", "user.email=", "-c", "commit.gpgsign=false"]
+    origin, repo = tmp_path / "origin.git", tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+    subprocess.run(["git", "clone", "-q", str(origin), str(repo)], check=True, capture_output=True)
+    (repo / "config").mkdir()
+    (repo / "config" / "pipeline.toml").write_text("dim = 768\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "init"], cwd=repo, check=True)
+    subprocess.run(["git", "push", "-q", "origin", "HEAD:main"], cwd=repo, check=True, capture_output=True)
+    for k, v in (("user.name", "t"), ("user.email", ""), ("commit.gpgsign", "false")):
+        subprocess.run(["git", "config", k, v], cwd=repo, check=True)
+    agent = repo / "agent"
+    agent.mkdir()
+    p = {"kind": kind, "dry_run": True, "date": "2026-11-29"} | ({"drill": {"n": 1}} if kind == "drill" else {})
+    (agent / "result.json").write_text(json.dumps({"stamp": "20261129T050000Z", "post": {
+        "type": "pr", "title": "[Dry run] Agent fix", "agent_scan": "passed"}}), encoding="utf-8")
+    (agent / "render_inputs.json").write_text(json.dumps({"plan": p, "report": REPORT, "before": RUN_FAIL,
+                                                          "after": RUN_OK, "stats": STATS}), encoding="utf-8")
+    (agent / "patch.json").write_text(json.dumps([{"path": "config/pipeline.toml", "old": "768", "new": "384"}]), encoding="utf-8")
+    (repo / "plan.json").write_text(json.dumps(p | ({"drill": {"n": 1, "case": "x"}} if kind == "drill" else {})),
+                                    encoding="utf-8")
+    monkeypatch.setattr(trial, "_drill_case", lambda _id: SimpleNamespace(mutations=[], commit_message=None))
+    real_sh, seen = trial._sh, {}
+
+    def sh(*a, cwd):
+        if a[0] != "gh":
+            return real_sh(*a, cwd=cwd)
+        if a[1:3] == ("label", "list"):
+            return "drill dry-run agent-escalation"
+        body = Path(a[a.index("--body-file") + 1])
+        body = body if body.is_absolute() else Path(cwd) / body
+        assert body.is_file(), f"gh would not find {body} from {cwd}"
+        seen.update({"base": a[a.index("--base") + 1], "head": a[a.index("--head") + 1], "body": body.read_text("utf-8")})
+        return "https://github.com/o/r/pull/9"
+
+    monkeypatch.setattr(trial, "_sh", sh)
+    monkeypatch.chdir(repo)
+    args = SimpleNamespace(plan=Path("plan.json"), agent=Path("agent"), out=Path("out/publish"), repo=Path("."))
+    assert trial.cmd_publish(args) == 0
+    pub = json.loads((repo / "out/publish/publish.json").read_text(encoding="utf-8"))
+    assert pub["url"].endswith("/pull/9") and "problem" not in pub
+    assert seen["head"].startswith("agent/") and seen["base"] == ("main" if kind == "real" else "drill/20261129T050000Z")
+    assert "has not started" in seen["body"]
+    heads = subprocess.run(["git", "ls-remote", "--heads", str(origin)], capture_output=True, text=True).stdout
+    assert f"refs/heads/{seen['head']}" in heads
+    main_after = subprocess.run(["git", "rev-parse", "main"], cwd=origin, capture_output=True, text=True).stdout
+    main_before = subprocess.run(["git", "rev-parse", "origin/main"], cwd=repo, capture_output=True, text=True).stdout
+    assert main_after == main_before   # main untouched
+
+
 def test_history_marks_a_forced_dry_run_failure():
     row = entry({"status": "failed", "started_utc": "2026-12-01T10:00:00Z",
                  "steps": [{"name": "checks", "status": "failed", "error": {"code": "health_check_failed"}}]},

@@ -325,7 +325,7 @@ def cmd_agent(args: argparse.Namespace) -> int:
     from oncall.mcp_server.tools import IncidentTools
 
     p = json.loads(args.plan.read_text(encoding="utf-8"))
-    out: Path = args.out
+    out: Path = args.out.resolve()  # absolute: the gh and git calls below run inside a worktree
     out.mkdir(parents=True, exist_ok=True)
     stamp = args.stamp
     cache = args.cache_dir.resolve()
@@ -455,7 +455,10 @@ def cmd_score(args: argparse.Namespace) -> int:
 
 
 def _sh(*a: str, cwd: Path) -> str:
-    return subprocess.run(a, cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+    r = subprocess.run(a, cwd=cwd, capture_output=True, text=True)
+    if r.returncode:  # keep the tool's own message (gh, git), not only the exit status
+        raise RuntimeError(f"{a[0]} {a[1] if len(a) > 1 else ''} failed ({r.returncode}): {r.stderr.strip()[-200:]}")
+    return r.stdout.strip()
 
 
 def cmd_publish(args: argparse.Namespace) -> int:
@@ -481,7 +484,7 @@ def _publish(p: dict[str, Any], result: dict[str, Any], post: dict[str, Any], ar
     from oncall.harness.mutations import apply_edit
     from oncall.harness.sandbox import apply_patch
 
-    out: Path = args.out
+    out: Path = args.out.resolve()  # absolute: the gh and git calls below run inside a worktree
     out.mkdir(parents=True, exist_ok=True)
     body_file = out / ("pr_body.md" if post["type"] == "pr" else "issue_body.md")
     if post["type"] == "issue":
