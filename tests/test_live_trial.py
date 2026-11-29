@@ -209,6 +209,10 @@ def test_real_failure_text_states_the_trial_and_the_trigger_count():
     dry = trial.issue_body(p | {"dry_run": True}, REPORT | {"action": "escalate"},
                            {"kind": "run_failed", "failed_step": "bronze", "error_code": "x"}, STATS)
     assert dry.startswith("> **Dry run before the trial, not counted.**")
+    # a dry run never says the trial has started or that the agent is connected
+    head = dry.split("\n", 1)[0]
+    assert "has not started" in head and "trial started" not in head and "is connected" not in head
+    assert "during the live trial" not in head
 
 
 def test_record_merges_the_jobs_and_dry_runs_are_kept_apart(tmp_path):

@@ -121,6 +121,17 @@ def _triggers_so_far(root: Path) -> int:
 
 def header(p: dict[str, Any], kind_of_post: str) -> str:
     dry = "**Dry run before the trial, not counted.** " if p["dry_run"] else ""
+    if p["dry_run"]:
+        # Before day 1 nothing may say the trial has started.
+        what = (f"drill {p['drill']['n']} of 4, a weekly drill: the failure was **injected on purpose** into a copy of the pipeline"
+                if p["kind"] == "drill" else
+                "a manual run of the daily pipeline, started by hand")
+        run = p.get("pipeline_run_url")
+        run_txt = f" ([run]({run}))" if run and p["kind"] == "real" else ""
+        return (f"> {dry}**Opened by the on-call agent, awaiting human review.** This is a test of the live-trial "
+                f"wiring on {what}{run_txt}. It is not a real incident. The 30-day live trial is planned to start "
+                f"{TRIAL_STARTED} and has not started. The agent cannot merge, approve or close this {kind_of_post}: "
+                f"a human decides.")
     if p["kind"] == "drill":
         n = p["drill"]["n"]
         return (f"> {dry}**Drill {n} of 4, opened by the on-call agent, awaiting human review.** The failure was "
