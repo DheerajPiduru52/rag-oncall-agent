@@ -319,13 +319,38 @@ def _site():
 def test_scoreboard_shows_the_trial_only_from_day_1(tmp_path):
     mod = _site()
     d = mod.load()
-    before = mod.build(d | {"trial": records.summary(date(2026, 12, 6))})
+    before = mod.build(d | {"trial": records.summary(date(2026, 12, 6)) | {"registered": True}})
     assert 'id="trial"' not in before and "is not connected to the daily run yet" in before
-    on = mod.build(d | {"trial": records.summary(date(2026, 12, 7))})
+    # the date alone is not enough: without a committed docs/LIVE_TRIAL.md the page stays as it is
+    unregistered = mod.build(d | {"trial": records.summary(date(2026, 12, 7)) | {"registered": False}})
+    assert 'id="trial"' not in unregistered and "is not connected to the daily run yet" in unregistered
+    on = mod.build(d | {"trial": records.summary(date(2026, 12, 7)) | {"registered": True}})
     assert 'id="trial"' in on and "day 1 of 30" in on and "is not connected" not in on
     assert "connected to the daily run for a 30-day trial started 7 December 2026" in on
     assert on.index('id="leak"') < on.index('id="trial"') < on.index('id="sets"')
     assert on.count('<table class="stack">') == 2
+
+
+def test_trial_is_registered_only_by_a_committed_live_trial_md(tmp_path):
+    import subprocess
+    mod = _site()
+    git = ["git", "-c", "user.name=t", "-c", "user.email=", "-c", "commit.gpgsign=false"]
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    assert mod.registered_start(tmp_path) is None                      # no commit at all
+    (tmp_path / "docs").mkdir()
+    doc = tmp_path / "docs" / "LIVE_TRIAL.md"
+    doc.write_text("- **Dates:** day 1 is Monday 7 December 2026 (2026-12-07), day 30 ...\n", encoding="utf-8")
+    (tmp_path / "x").write_text("x", encoding="utf-8")
+    subprocess.run(["git", "add", "x"], cwd=tmp_path, check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "x"], cwd=tmp_path, check=True)
+    assert mod.registered_start(tmp_path) is None                      # drafted but not committed
+    subprocess.run(["git", "add", "docs"], cwd=tmp_path, check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "doc"], cwd=tmp_path, check=True)
+    assert mod.registered_start(tmp_path) == date(2026, 12, 7)
+    # this repository: the draft's start date matches the machine-readable plan
+    draft = (REPO_ROOT / "docs" / "LIVE_TRIAL.md")
+    if draft.exists():
+        assert "(2026-12-07)" in draft.read_text(encoding="utf-8")
 
 
 # ------------------------------------------------------------------ the workflows

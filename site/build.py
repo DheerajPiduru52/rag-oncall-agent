@@ -84,11 +84,29 @@ def load() -> dict:
 
 
 def trial_summary(today) -> dict:
-    """The live trial's counts from results/live/ and the run history (src/oncall/live/records.py)."""
+    """The live trial's counts from results/live/ and the run history (src/oncall/live/records.py).
+    "registered" is true only when docs/LIVE_TRIAL.md is committed and its start date has been reached,
+    so a calendar date alone (say, after a failed dry run) never puts a trial on the page."""
     if str(ROOT / "src") not in sys.path:
         sys.path.insert(0, str(ROOT / "src"))
     from oncall.live.records import summary
-    return summary(today, ROOT)
+    start = registered_start(ROOT)
+    return summary(today, ROOT) | {"registered": start is not None and today >= start}
+
+
+def registered_start(root: Path):
+    """Day 1 as written in docs/LIVE_TRIAL.md at the committed HEAD ("day 1 is ... (YYYY-MM-DD)"), or None
+    if the file is not committed or states no start date. An uncommitted draft does not count."""
+    import re
+    import subprocess
+    from datetime import date
+    try:
+        r = subprocess.run(["git", "show", "HEAD:docs/LIVE_TRIAL.md"], cwd=root, capture_output=True,
+                           text=True, encoding="utf-8", check=False)
+    except OSError:
+        return None
+    m = re.search(r"day 1 is [^()\n]*\((\d{4}-\d{2}-\d{2})\)", r.stdout) if r.returncode == 0 else None
+    return date.fromisoformat(m.group(1)) if m else None
 
 
 def trial_section(t: dict) -> str:
@@ -240,7 +258,7 @@ def build(d: dict) -> str:
     ])
 
     trial = d.get("trial") or {}
-    trial_on = bool(trial.get("started"))
+    trial_on = bool(trial.get("started")) and bool(trial.get("registered"))
     limits = [
         "This is a demo on the owner's own pipeline. The failures are injected on purpose by a harness in the repo, "
         "so the agent is scored on problems its author designed, not on real production incidents.",
