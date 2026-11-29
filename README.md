@@ -11,7 +11,8 @@ By Dheeraj Piduru · [Portfolio](https://dheerajpiduru.online) ·
 
 [![daily pipeline](https://github.com/DheerajPiduru52/rag-oncall-agent/actions/workflows/pipeline.yml/badge.svg)](https://github.com/DheerajPiduru52/rag-oncall-agent/actions/workflows/pipeline.yml)
 
-**Scoreboard:** link added at launch · **Demo pull request:** link added at launch ·
+**Scoreboard:** [dheerajpiduru52.github.io/rag-oncall-agent](https://dheerajpiduru52.github.io/rag-oncall-agent/) ·
+**Demo pull request:** [#1](https://github.com/DheerajPiduru52/rag-oncall-agent/pull/1) ·
 **Full report:** [docs/REPORT.md](docs/REPORT.md)
 
 ## How it fits together
