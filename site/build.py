@@ -18,6 +18,7 @@ import json
 import statistics
 import sys
 from collections import Counter, defaultdict
+from datetime import UTC, datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -70,6 +71,7 @@ def load() -> dict:
             if r["tag"] == run["supersedes"]["tag"] and r["code_commit"] == run["supersedes"]["code_commit"]:
                 old = {"final": f, "run": r, "summary": json.loads((f / "final_summary.json").read_text(encoding="utf-8")),
                        "cases": load_cases(f)}
+    today = datetime.now(UTC).date()
     hist_file = ROOT / "results" / "pipeline" / "history.jsonl"
     history = [json.loads(x) for x in hist_file.read_text(encoding="utf-8").splitlines() if x.strip()]
     demo = []
@@ -78,7 +80,71 @@ def load() -> dict:
         if o.get("pull_request"):
             demo.append(o)
     return {"final": final, "run": run, "summary": summary, "cases": cases, "history": history, "demo": demo,
-            "superseded": old}
+            "superseded": old, "trial": trial_summary(today)}
+
+
+def trial_summary(today) -> dict:
+    """The live trial's counts from results/live/ and the run history (src/oncall/live/records.py)."""
+    if str(ROOT / "src") not in sys.path:
+        sys.path.insert(0, str(ROOT / "src"))
+    from oncall.live.records import summary
+    return summary(today, ROOT)
+
+
+def trial_section(t: dict) -> str:
+    """Shown from day 1 of the trial on. Drills are listed apart from real failures."""
+    def row(label: str, value: str, note: str = "") -> str:
+        n = f' <span class=note>{e(note)}</span>' if note else ""
+        return f"<tr><th scope=row>{e(label)}{n}</th><td>{value}</td></tr>"
+    v = t["verdicts"]
+    day = "finished" if t["finished"] else f"day {t['day']} of {t['scheduled_runs_planned']}"
+    late = (f"{t['late_runs']} started more than {t['late_after_minutes']} minutes after the scheduled time"
+            + (f" (median {t['late_minutes_median']} minutes late)" if t["late_minutes_median"] is not None else ""))
+    rows = "".join([
+        row("Scheduled daily runs", f"<b>{t['scheduled_runs']}</b> of {t['scheduled_runs_planned']}",
+            f"missed so far: {t['missed_runs']}; {late}"),
+        row("Real failures", f"<b>{t['real_failures']}</b>", "the pipeline itself failed (a step or a health check)"),
+        row("Agent triggers", f"<b>{t['triggers']}</b>",
+            f"agent finished a session {t['agent_runs']}; skipped {t['skipped']}; did not reproduce in the sandbox "
+            f"{t['not_reproduced']}"),
+        row("Gateway failures", f"<b>{t['gateway_failures']}</b>",
+            "the model provider failed on all 3 attempts; not counted as agent outcomes"),
+        row("Pull requests opened", f"<b>{t['prs_opened']}</b>",
+            f"into main, from agent/* branches; blocked before posting (privacy scan or a failed push): {t['posts_blocked']}"),
+        row("Issues opened (escalations)", f"<b>{t['issues_opened']}</b>"),
+        row("Review verdicts", f"<b>{v['correct']}</b> correct, <b>{v['wrong']}</b> wrong, "
+            f"<b>{v['partly_correct']}</b> partly correct, <b>{v['not_a_fix']}</b> not a fix",
+            f"awaiting review: {t['awaiting_review']}"),
+        row("Wrong fixes", f"<b>{t['wrong_fixes']}</b>", "pull requests the owner's review judged wrong"),
+        row("Turn caps", f"<b>{t['turn_caps']}</b>", f"other caps: {t['other_caps']}"),
+    ])
+    drows = []
+    for d in t["drills"]:
+        r = d["record"]
+        if r is None:
+            drows.append(f"<tr><th scope=row>Drill {d['n']}</th><td>{e(d['date'])}</td><td>not run yet</td><td></td></tr>")
+            continue
+        score = (r.get("score") or {}).get("outcome") or r.get("outcome") or ""
+        pub = r.get("published") or {}
+        link = f'<a href="{e(pub["url"])}">{"pull request" if pub.get("type") == "pr" else "issue"}</a>' if pub.get("url") else ""
+        verdict = (t["reviews"].get(pub.get("url")) or {}).get("verdict", "awaiting review" if link else "")
+        drows.append(f"<tr><th scope=row>Drill {d['n']}</th><td>{e(r['date'])}</td><td>{e(str(score).replace('_', ' '))}</td>"
+                     f"<td>{link}{(' · ' + e(verdict.replace('_', ' '))) if verdict else ''}</td></tr>")
+    records_link = f'<a href="{REPO}/tree/main/results/live"><code>results/live/</code></a>'
+    plan_link = f'<a href="{REPO}/blob/main/docs/LIVE_TRIAL.md">docs/LIVE_TRIAL.md</a>'
+    return (f'<h2 id="trial">Live trial</h2>'
+            f'<p class="muted">The agent is connected to the daily run for a 30-day trial, {e(t["start"])} to {e(t["end"])}: '
+            f'{e(day)}. What is counted was fixed in advance in {plan_link}. Counts are read from {records_link} and the run '
+            f'history. The retrieval monitor does not run daily, so a search-quality drop alone does not trigger the agent.</p>'
+            f'<div class="card scroll" tabindex="0" role="region" aria-label="Live trial counts"><table>'
+            f'<thead><tr><th>count</th><th>so far</th></tr></thead><tbody>{rows}</tbody></table></div>'
+            f'<h3 class="sethead">Weekly drills</h3>'
+            f'<p class="muted">A failure from the tuning set, injected into a copy of the pipeline and scored by the evaluation '
+            f'scorer, including hidden verification. Reported apart from real failures and from the evaluation numbers.</p>'
+            f'<div class="card scroll" tabindex="0" role="region" aria-label="Weekly drills"><table>'
+            f'<thead><tr><th>drill</th><th>date</th><th>scored outcome</th><th>review</th></tr></thead>'
+            f'<tbody>{"".join(drows)}</tbody></table></div>'
+            f'<p class="top"><a href="#main">Back to top</a></p>')
 
 
 def load_cases(final: Path) -> list[dict]:
@@ -173,6 +239,8 @@ def build(d: dict) -> str:
         tile(f"{swatch}Wrong fixes", str(wrong), f"in {n_inc:,} runs", wsub),
     ])
 
+    trial = d.get("trial") or {}
+    trial_on = bool(trial.get("started"))
     limits = [
         "This is a demo on the owner's own pipeline. The failures are injected on purpose by a harness in the repo, "
         "so the agent is scored on problems its author designed, not on real production incidents.",
@@ -185,6 +253,9 @@ def build(d: dict) -> str:
          "sandbox. The leak is fixed and the final evaluation was re-run clean, but tuning and selection were not "
          "repeated. See ", '<a href="#leak">\u201cEvaluation leak found and fixed\u201d</a>', " below."),
         f"One model ({run['model']}) through a third-party gateway. Other models were not measured.",
+        ("The agent is connected to the daily run for a 30-day trial started 7 December 2026. See ",
+         '<a href="#trial">“Live trial”</a>', " below. Before that, live mode was demonstrated once, started by hand.")
+        if trial_on else
         "The agent is not connected to the daily run yet. Live mode has been demonstrated once, started by hand.",
         "The agent never merges anything. A fix is a proposal for a human to review.",
         "Patched code runs in a separate process on a copy of the repo, not in a container or VM.",
@@ -406,7 +477,8 @@ def build(d: dict) -> str:
         f"two validation cases, so held-out results are also reported without it, as the protocol set in "
         f"advance.</dd>")
     nav = " · ".join([
-        '<a href="#limits">Limits</a>', '<a href="#leak">Leak</a>', '<a href="#sets">Validation</a>',
+        '<a href="#limits">Limits</a>', '<a href="#leak">Leak</a>',
+        *(['<a href="#trial">Live trial</a>'] if trial_on else []), '<a href="#sets">Validation</a>',
         '<a href="#heldout">Held-out</a>', '<a href="#types">Failure types</a>', '<a href="#pipeline">Pipeline</a>',
         f'<a href="{REPO}/blob/main/PROTOCOL.md">PROTOCOL.md</a>',
         f'<a href="{REPO}/blob/main/docs/REPORT.md">Full report</a>'])
@@ -415,7 +487,7 @@ def build(d: dict) -> str:
                                     for x in limits),
         n_tun=n_cases["tuning"], n_val=n_cases["validation"], trials=trials, sets_rows=sets_rows, held=held,
         legend=legend, types="".join(type_html), weak_rows=weak_rows, cost_rows=cost_rows,
-        hist_rows="".join(hrows), leak=leak, first=e(first), links="".join(f"<li>{x}</li>" for x in links),
+        hist_rows="".join(hrows), leak=leak + (trial_section(trial) if trial_on else ""), first=e(first), links="".join(f"<li>{x}</li>" for x in links),
         built_from=built_from, commit=e(run["code_commit"][:7]), tag=e(run["tag"]), model=e(run["model"]),
         n_inc=f"{n_inc:,}", terms=terms, nav=nav, as_of=e(as_of), as_of_time=e(as_of_time),
         history_link=history_link, n_weak=len(weak), css=CSS)

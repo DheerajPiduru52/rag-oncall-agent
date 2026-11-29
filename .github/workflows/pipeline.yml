@@ -11,11 +11,26 @@ name: pipeline
 #   reporting failure shows as a warning annotation and is recorded in the history file
 #   (summary_step), not as a failed run. Nov 25-27 2026 were marked failed by a summary bug
 #   while the pipeline succeeded: see results/pipeline/history.jsonl.
+#
+# Live trial (docs/LIVE_TRIAL.md): when the pipeline itself fails, four more jobs run, each with
+# only what it needs:
+#   live-plan     no secrets, read-only: skip if an agent pull request is open or the agent ran today
+#   live-agent    the model key, read-only: replay the failed run in a sandbox, run the frozen agent
+#   live-publish  the write token, no model key: open the pull request (agent/* into main) or issue
+#   live-record   GITHUB_TOKEN, no other secret: commit the record under results/live/
+# On a schedule they run only when the repository variable LIVE_TRIAL is "on". A manual run is a
+# dry run: it is recorded under results/live/dry-run/ and never counted. Nothing here runs on
+# pull_request, and nothing merges, approves or closes anything.
 
 on:
   schedule:
     - cron: "17 6 * * *"   # 06:17 UTC daily, off the hour to dodge the scheduler rush
   workflow_dispatch:
+    inputs:
+      force_fetch_failure:
+        description: "Dry run only: block trafilatura.readthedocs.io on the runner, so its fetches really fail"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -34,6 +49,7 @@ jobs:
     outputs:
       pipeline: ${{ steps.pipeline.outcome }}
       summary: ${{ steps.summary.outcome }}
+      capture: ${{ steps.capture.outcome }}
     steps:
       - uses: actions/checkout@v7
 
@@ -53,6 +69,10 @@ jobs:
 
       - name: Install
         run: uv sync --locked --no-dev
+
+      - name: Block one docs host (manual dry run of the live trial only)
+        if: github.event_name == 'workflow_dispatch' && inputs.force_fetch_failure
+        run: echo "0.0.0.0 trafilatura.readthedocs.io" | sudo tee -a /etc/hosts
 
       - name: Run pipeline (live)
         id: pipeline
@@ -86,6 +106,22 @@ jobs:
           if-no-files-found: warn
           retention-days: 90
 
+      # Live trial: the pages this run fetched and the fetch errors it got, for the agent's sandbox.
+      - name: Capture the failed run for the agent (live trial)
+        id: capture
+        if: >-
+          failure() && steps.pipeline.outcome == 'failure' && github.ref == 'refs/heads/main' &&
+          (github.event_name == 'workflow_dispatch' || vars.LIVE_TRIAL == 'on')
+        run: uv run --no-sync python -m oncall.live.replay capture --run-id "$RUN_ID" --out capture
+
+      - name: Upload the capture
+        if: always() && steps.capture.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: capture-${{ env.RUN_ID }}
+          path: capture/
+          retention-days: 7
+
   # Appends one line to results/pipeline/history.jsonl on main. The only job that can write, and
   # it runs no pipeline code. It is reporting, so it cannot fail the run either (continue-on-error):
   # a failure here shows as a failed "history" job with a warning, while the run keeps the
@@ -113,11 +149,12 @@ jobs:
       - name: Append to the history file and push
         env:
           PYTHONPATH: src   # oncall.pipeline.history needs only the standard library (runner python3 >= 3.11)
+          CAUSE_PREFIX: ${{ (github.event_name == 'workflow_dispatch' && inputs.force_fetch_failure) && 'dry run of the live trial, trafilatura.readthedocs.io blocked on the runner on purpose' || '' }}
         run: |
           python3 -m oncall.pipeline.history append --run-json record/run.json \
             --actions-run-id "${{ github.run_id }}" --event "${{ github.event_name }}" --commit "${{ github.sha }}" \
             --pipeline-step "${{ needs.run.outputs.pipeline }}" --summary-step "${{ needs.run.outputs.summary }}" \
-            --job "${{ needs.run.result }}"
+            --job "${{ needs.run.result }}" --cause-prefix "$CAUSE_PREFIX"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add results/pipeline/history.jsonl
@@ -128,4 +165,192 @@ jobs:
             git pull -q --rebase origin main
           done
           echo "::warning title=History not recorded::Could not push the history line after 3 tries."
+          exit 1
+
+  live-plan:
+    needs: run
+    if: >-
+      always() && needs.run.outputs.pipeline == 'failure' && github.ref == 'refs/heads/main' &&
+      github.run_attempt == 1 &&
+      (github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && vars.LIVE_TRIAL == 'on'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      go: ${{ steps.plan.outputs.go }}
+      record: ${{ steps.plan.outputs.record }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Decide (no model call)
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONPATH: src
+        run: |
+          open=$(gh pr list --state open --limit 200 --json headRefName,labels --jq '[.[] | select((.headRefName | startswith("agent/")) and ([.labels[].name] | index("dry-run") | not))] | length')
+          python3 -m oncall.live.records plan-real --event "${{ github.event_name }}" --open-agent-prs "$open" --out plan.json
+          python3 -c 'import json; p = json.load(open("plan.json")); print("go=" + str(p["go"]).lower()); print("record=" + str(p["record"]).lower())' >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: live-plan
+          path: plan.json
+          retention-days: 30
+
+  live-agent:
+    needs: [run, live-plan]
+    if: always() && needs.live-plan.outputs.go == 'true' && needs.run.outputs.capture == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150   # up to 3 attempts of at most 20 minutes each, 40 minutes of waits, 3 incident builds
+    permissions:
+      contents: read
+    env:
+      HF_HUB_DISABLE_TELEMETRY: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false   # no GitHub credential on disk near the agent
+
+      - name: Set up uv and Python (cached dependencies)
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3 (no floating major tag)
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+          prune-cache: false
+
+      - name: Cache embedding models (same key as the eval gate)
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/huggingface
+          key: hf-harness-${{ runner.os }}-${{ hashFiles('config/pipeline.toml', 'harness/cases/**/*.toml') }}
+
+      - name: Install
+        run: uv sync --locked --no-dev
+
+      - name: Freeze manifest unchanged
+        run: uv run --no-sync python -m oncall.harness.freeze --check
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: capture-gh-${{ github.run_id }}-${{ github.run_attempt }}
+          path: capture
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: live-plan
+          path: plan
+
+      - name: Run the agent (the only step that sees the model key)
+        env:
+          LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_MODEL: ${{ secrets.LLM_MODEL }}
+        run: |
+          uv run --no-sync python -m oncall.live.trial agent --plan plan/plan.json --capture capture \
+            --out out/agent --stamp "$(date -u +%Y%m%dT%H%M%SZ)" --cache-dir "$RUNNER_TEMP/oncall-cache" \
+            --pipeline-run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: live-agent
+          path: out/agent/
+          if-no-files-found: warn
+          retention-days: 30
+
+  live-publish:
+    needs: [live-plan, live-agent]
+    if: always() && needs.live-agent.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read   # GITHUB_TOKEN is not used here; the fine-grained token does the writing
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.LIVE_TRIAL_TOKEN }}
+          fetch-depth: 0
+
+      - name: Set up uv and Python (cached dependencies)
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3 (no floating major tag)
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+          prune-cache: false
+
+      - name: Install
+        run: uv sync --locked --no-dev
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: live-agent
+          path: agent
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: live-plan
+          path: plan
+
+      - name: Open the pull request or issue (the only step with the write token; no model key)
+        env:
+          GH_TOKEN: ${{ secrets.LIVE_TRIAL_TOKEN }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          uv run --no-sync python -m oncall.live.trial publish --plan plan/plan.json --agent agent --out out/publish
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: live-publish
+          path: out/publish/
+          if-no-files-found: warn
+          retention-days: 30
+
+  live-record:
+    needs: [run, live-plan, live-agent, live-publish]
+    if: always() && needs.live-plan.outputs.record == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+
+      - name: Fetch this run's live-trial artifacts
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "${{ github.run_id }}" -n live-plan -D in/plan
+          gh run download "${{ github.run_id }}" -n "capture-gh-${{ github.run_id }}-${{ github.run_attempt }}" -D in/capture || true
+          gh run download "${{ github.run_id }}" -n live-agent -D in/agent || true
+          gh run download "${{ github.run_id }}" -n live-publish -D in/publish || true
+
+      - name: Write the record and push
+        env:
+          PYTHONPATH: src
+        run: |
+          python3 -m oncall.live.records record --plan in/plan/plan.json --artifacts in \
+            --actions-run-id "${{ github.run_id }}" --live-commit "${{ github.sha }}" \
+            --job "capture=${{ needs.run.outputs.capture }}" --job "agent=${{ needs.live-agent.result }}" \
+            --job "publish=${{ needs.live-publish.result }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add results/live
+          git diff --cached --quiet && exit 0
+          git commit -q -m "Live trial record: run ${{ github.run_id }} [skip ci]"
+          for i in 1 2 3; do
+            git push -q origin HEAD:main && exit 0
+            git pull -q --rebase origin main
+          done
+          echo "::warning title=Live trial record not pushed::Could not push after 3 tries."
           exit 1

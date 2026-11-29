@@ -1,0 +1,274 @@
+name: drill
+
+# Live trial, weekly drill (docs/LIVE_TRIAL.md): one tuning case from src/oncall/live/trial_plan.toml
+# is injected into a copy of the pipeline (an incident sandbox, never the real index), the frozen
+# agent runs on it, the session is scored by the evaluation scorer (including hidden verification),
+# and a pull request labelled "drill" (or, for an escalation, an issue) is opened for review.
+#
+#   plan     no secrets, read-only: which drill today; skip if an agent pull request is open
+#   agent    the model key, read-only
+#   score    no secrets, read-only: starts only after the agent job has ended
+#   publish  the write token, no model key: PR into a drill/* branch (never main), or an issue
+#   record   GITHUB_TOKEN, no other secret: commit the record under results/live/
+#
+# On a schedule this runs only when the repository variable LIVE_TRIAL is "on", and only on a
+# planned drill date. A manual run is a dry run of the chosen drill, recorded under
+# results/live/dry-run/ and never counted. Nothing here runs on pull_request.
+
+on:
+  schedule:
+    - cron: "17 3 * * 3"   # Wednesdays 03:17 UTC, well before the daily pipeline run
+  workflow_dispatch:
+    inputs:
+      drill:
+        description: "Dry run of drill N from the trial plan"
+        type: choice
+        options: ["1", "2", "3", "4"]
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: drill
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: >-
+      github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
+      (github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && vars.LIVE_TRIAL == 'on'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      go: ${{ steps.plan.outputs.go }}
+      record: ${{ steps.plan.outputs.record }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Decide (no model call)
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONPATH: src
+          DRILL_ARG: ${{ github.event_name == 'workflow_dispatch' && format('--drill={0}', inputs.drill) || '' }}
+        run: |
+          open=$(gh pr list --state open --limit 200 --json headRefName,labels --jq '[.[] | select((.headRefName | startswith("agent/")) and ([.labels[].name] | index("dry-run") | not))] | length')
+          python3 -m oncall.live.records plan-drill --event "${{ github.event_name }}" --open-agent-prs "$open" \
+            $DRILL_ARG --out plan.json
+          python3 -c 'import json; p = json.load(open("plan.json")); print("go=" + str(p["go"]).lower()); print("record=" + str(p["record"]).lower())' >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: live-plan
+          path: plan.json
+          retention-days: 30
+
+  agent:
+    needs: plan
+    if: needs.plan.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    env:
+      HF_HUB_DISABLE_TELEMETRY: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up uv and Python (cached dependencies)
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3 (no floating major tag)
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+          prune-cache: false
+
+      - name: Cache embedding models (same key as the eval gate)
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/huggingface
+          key: hf-harness-${{ runner.os }}-${{ hashFiles('config/pipeline.toml', 'harness/cases/**/*.toml') }}
+
+      - name: Install
+        run: uv sync --locked --no-dev
+
+      - name: Freeze manifest unchanged
+        run: uv run --no-sync python -m oncall.harness.freeze --check
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: live-plan
+          path: plan
+
+      - name: Run the agent (the only step that sees the model key)
+        env:
+          LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_MODEL: ${{ secrets.LLM_MODEL }}
+        run: |
+          stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+          echo "$stamp" > stamp.txt
+          uv run --no-sync python -m oncall.live.trial agent --plan plan/plan.json --out out/agent \
+            --stamp "$stamp" --cache-dir "$RUNNER_TEMP/oncall-cache"
+          cp stamp.txt out/agent/stamp.txt
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: live-agent
+          path: out/agent/
+          if-no-files-found: warn
+          retention-days: 30
+
+  score:
+    needs: [plan, agent]
+    if: always() && needs.agent.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      HF_HUB_DISABLE_TELEMETRY: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up uv and Python (cached dependencies)
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3 (no floating major tag)
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+          prune-cache: false
+
+      - name: Cache embedding models (same key as the eval gate)
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/huggingface
+          key: hf-harness-${{ runner.os }}-${{ hashFiles('config/pipeline.toml', 'harness/cases/**/*.toml') }}
+
+      - name: Install
+        run: uv sync --locked --no-dev
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: live-agent
+          path: agent
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: live-plan
+          path: plan
+
+      - name: Score with the evaluation scorer, including hidden verification (no secrets)
+        run: |
+          uv run --no-sync python -m oncall.live.trial score --plan plan/plan.json --agent agent --out out/score \
+            --stamp "$(cat agent/stamp.txt)" --cache-dir "$RUNNER_TEMP/oncall-cache"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: live-score
+          path: out/score/
+          if-no-files-found: warn
+          retention-days: 30
+
+  publish:
+    needs: [plan, agent]
+    if: always() && needs.agent.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read   # GITHUB_TOKEN is not used here; the fine-grained token does the writing
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.LIVE_TRIAL_TOKEN }}
+          fetch-depth: 0
+
+      - name: Set up uv and Python (cached dependencies)
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3 (no floating major tag)
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+          prune-cache: false
+
+      - name: Install
+        run: uv sync --locked --no-dev
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: live-agent
+          path: agent
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: live-plan
+          path: plan
+
+      - name: Open the drill pull request or issue (the only step with the write token; no model key)
+        env:
+          GH_TOKEN: ${{ secrets.LIVE_TRIAL_TOKEN }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          uv run --no-sync python -m oncall.live.trial publish --plan plan/plan.json --agent agent --out out/publish
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: live-publish
+          path: out/publish/
+          if-no-files-found: warn
+          retention-days: 30
+
+  record:
+    needs: [plan, agent, score, publish]
+    if: always() && needs.plan.outputs.record == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+
+      - name: Fetch this run's artifacts
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "${{ github.run_id }}" -n live-plan -D in/plan
+          gh run download "${{ github.run_id }}" -n live-agent -D in/agent || true
+          gh run download "${{ github.run_id }}" -n live-score -D in/score || true
+          gh run download "${{ github.run_id }}" -n live-publish -D in/publish || true
+
+      - name: Write the record and push
+        env:
+          PYTHONPATH: src
+        run: |
+          python3 -m oncall.live.records record --plan in/plan/plan.json --artifacts in \
+            --actions-run-id "${{ github.run_id }}" --live-commit "${{ github.sha }}" \
+            --job "agent=${{ needs.agent.result }}" --job "score=${{ needs.score.result }}" \
+            --job "publish=${{ needs.publish.result }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add results/live
+          git diff --cached --quiet && exit 0
+          git commit -q -m "Live trial drill record: run ${{ github.run_id }} [skip ci]"
+          for i in 1 2 3; do
+            git push -q origin HEAD:main && exit 0
+            git pull -q --rebase origin main
+          done
+          echo "::warning title=Drill record not pushed::Could not push after 3 tries."
+          exit 1
