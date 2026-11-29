@@ -1,8 +1,13 @@
 """Live trial: plans, records and counts. Standard library only (the plan and record jobs run it
 with plain python3 and no secrets; the scoreboard imports it).
 
-    PYTHONPATH=src python3 -m oncall.live.records plan-real --date 2026-12-07 --event schedule --open-agent-prs 0
-    PYTHONPATH=src python3 -m oncall.live.records plan-drill --date 2026-12-09 --event schedule --open-agent-prs 0
+    PYTHONPATH=src python3 -m oncall.live.records plan-real --created-utc 2026-11-30T16:40:00Z --event schedule --open-agent-prs 0
+    PYTHONPATH=src python3 -m oncall.live.records plan-drill --created-utc 2026-12-02T09:00:00Z --event schedule --open-agent-prs 0
+
+A scheduled run is counted for the day of its slot: the latest scheduled time (06:17 UTC for the daily
+run, 03:17 UTC for a drill) at or before the run was created. GitHub creates scheduled runs late, so
+the run of 29 November can start on 30 November; it still belongs to 29 November. Nothing scheduled
+goes ahead unless docs/LIVE_TRIAL.md is committed and states the plan's start date as day 1.
     PYTHONPATH=src python3 -m oncall.live.records record --plan plan.json --artifacts in/ --actions-run-id 1 ...
 
 Records go to results/live/<id>/ (counted) or results/live/dry-run/<id>/ (never counted). The
@@ -11,7 +16,7 @@ owner's review verdicts go in results/live/reviews.toml, one [[review]] per pull
     [[review]]
     url = "https://github.com/DheerajPiduru52/rag-oncall-agent/pull/7"
     verdict = "correct"          # correct | wrong | partly_correct | not_a_fix
-    reviewed_utc = "2026-12-08T14:00:00Z"
+    reviewed_utc = "2026-12-01T14:00:00Z"
     note = "optional, one line"
 """
 
@@ -19,7 +24,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
+import subprocess
 import sys
 import tomllib
 from datetime import UTC, date, datetime, timedelta
@@ -31,6 +38,7 @@ from oncall.config import REPO_ROOT
 PLAN = Path("src") / "oncall" / "live" / "trial_plan.toml"
 LIVE = Path("results") / "live"
 HISTORY = Path("results") / "pipeline" / "history.jsonl"
+REGISTRATION = "docs/LIVE_TRIAL.md"
 VERDICTS = ("correct", "wrong", "partly_correct", "not_a_fix")
 
 
@@ -46,6 +54,34 @@ def trial_day(day: date, plan: dict[str, Any]) -> int | None:
     """1..30 inside the trial window, else None."""
     start, end = _d(plan["start"]), _d(plan["end"])
     return (day - start).days + 1 if start <= day <= end else None
+
+
+def slot_date(created_utc: str, cron_utc: str) -> date:
+    """The day of the scheduled slot a run belongs to: the latest hh:mm UTC at or before its creation."""
+    hh, mm = (int(x) for x in cron_utc.split(":"))
+    return (_utc(created_utc) - timedelta(hours=hh, minutes=mm)).date()
+
+
+def registered_start(root: Path = REPO_ROOT) -> date | None:
+    """Day 1 as written in docs/LIVE_TRIAL.md at the committed HEAD ("day 1 is ... (YYYY-MM-DD)"), or None
+    if the file is not committed or states no start date. An uncommitted draft does not count."""
+    try:
+        r = subprocess.run(["git", "show", f"HEAD:{REGISTRATION}"], cwd=root, capture_output=True, text=True,
+                           encoding="utf-8", check=False)
+    except OSError:
+        return None
+    m = re.search(r"day 1 is [^()\n]*\((\d{4}-\d{2}-\d{2})\)", r.stdout) if r.returncode == 0 else None
+    return date.fromisoformat(m.group(1)) if m else None
+
+
+def _unregistered(plan: dict[str, Any], root: Path) -> str | None:
+    """Why a scheduled run may not go ahead under the registration, or None if it may."""
+    start = registered_start(root)
+    if start is None:
+        return f"not registered: {REGISTRATION} is not committed or states no start date"
+    if start != _d(plan["start"]):
+        return f"not registered: {REGISTRATION} gives day 1 as {start}, the plan as {plan['start']}"
+    return None
 
 
 def records(root: Path = REPO_ROOT, dry_run: bool = False) -> list[dict[str, Any]]:
@@ -69,6 +105,8 @@ def plan_real(day: date, event: str, open_agent_prs: int, root: Path = REPO_ROOT
          "trial_day": None if dry else trial_day(day, plan)}
     if not dry and p["trial_day"] is None:
         return p | {"go": False, "reason": "outside the trial window", "record": False}
+    if not dry and (why := _unregistered(plan, root)):
+        return p | {"go": False, "reason": why, "record": False}
     if open_agent_prs:
         return p | {"go": False, "reason": "skipped: an agent pull request is still open", "record": True}
     if not dry and any(r["kind"] == "real" and r["date"] == p["date"] and r.get("ran_agent")
@@ -93,6 +131,10 @@ def plan_drill(day: date, event: str, open_agent_prs: int, drill_n: int | None =
                     "reason": "no drill scheduled today", "date": day.isoformat(), "event": event}
     p = {"kind": "drill", "dry_run": dry, "date": day.isoformat(), "event": event,
          "trial_day": None if dry else trial_day(day, plan), "drill": {"n": drill["n"], "case": drill["case"]}}
+    if not dry and p["trial_day"] is None:
+        return p | {"go": False, "reason": "outside the trial window", "record": False}
+    if not dry and (why := _unregistered(plan, root)):
+        return p | {"go": False, "reason": why, "record": False}
     if open_agent_prs:
         return p | {"go": False, "reason": "skipped: an agent pull request is still open", "record": True}
     return p | {"go": True, "reason": f"drill {drill['n']}", "record": True}
@@ -170,19 +212,24 @@ def _utc(s: str) -> datetime:
     return datetime.fromisoformat(s.replace("Z", "+00:00"))
 
 
+def slot_of(h: dict[str, Any], plan: dict[str, Any]) -> date:
+    """A history row's slot day (its "date" is the day it started, which for a late run is the next day)."""
+    return slot_date(h["started_utc"], plan["daily_cron_utc"]) if h.get("started_utc") else _d(h["date"])
+
+
 def summary(today: date, root: Path = REPO_ROOT) -> dict[str, Any]:
     plan = load_plan(root)
     start, end = _d(plan["start"]), _d(plan["end"])
     hh, mm = (int(x) for x in plan["daily_cron_utc"].split(":"))
-    in_window = [h for h in _history(root) if h["event"] == "schedule" and start <= _d(h["date"]) <= end]
+    in_window = [h for h in _history(root) if h["event"] == "schedule" and start <= slot_of(h, plan) <= end]
     late = []
     for h in in_window:
-        due = datetime.combine(_d(h["date"]), datetime.min.time(), UTC) + timedelta(hours=hh, minutes=mm)
+        due = datetime.combine(slot_of(h, plan), datetime.min.time(), UTC) + timedelta(hours=hh, minutes=mm)
         minutes = (_utc(h["started_utc"]) - due).total_seconds() / 60
         if minutes > plan["late_after_minutes"]:
             late.append(round(minutes))
     elapsed = [start + timedelta(days=i) for i in range((min(today, end + timedelta(days=1)) - start).days)]
-    seen = {_d(h["date"]) for h in in_window}
+    seen = {slot_of(h, plan) for h in in_window}
     recs = records(root)
     real = [r for r in recs if r["kind"] == "real"]
     drills = [r for r in recs if r["kind"] == "drill"]
@@ -235,7 +282,8 @@ def main(argv: list[str] | None = None) -> int:
     sub = p.add_subparsers(dest="cmd", required=True)
     for name in ("plan-real", "plan-drill"):
         a = sub.add_parser(name)
-        a.add_argument("--date", default=datetime.now(UTC).date().isoformat())
+        a.add_argument("--date", default=None, help="the slot day; default: from --created-utc, else today (UTC)")
+        a.add_argument("--created-utc", default=None, help="when GitHub created this run (its slot is derived)")
         a.add_argument("--event", required=True)
         a.add_argument("--open-agent-prs", type=int, required=True)
         a.add_argument("--drill", type=int, default=None)
@@ -248,7 +296,12 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--job", action="append", default=[], help="name=result, for each job")
     args = p.parse_args(argv)
     if args.cmd in ("plan-real", "plan-drill"):
-        day = _d(args.date)
+        if args.event == "schedule" and not (args.date or args.created_utc):
+            raise SystemExit("a scheduled run needs --created-utc (its slot day), never the clock")
+        plan_t = load_plan()
+        cron = plan_t["daily_cron_utc"] if args.cmd == "plan-real" else plan_t["drill_cron_utc"]
+        day = (_d(args.date) if args.date else slot_date(args.created_utc, cron) if args.created_utc
+               else datetime.now(UTC).date())
         plan = (plan_real(day, args.event, args.open_agent_prs) if args.cmd == "plan-real"
                 else plan_drill(day, args.event, args.open_agent_prs, args.drill))
         args.out.write_text(json.dumps(plan, indent=1) + "\n", encoding="utf-8")

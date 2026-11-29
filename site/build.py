@@ -45,6 +45,12 @@ OUTCOME_WORDS = {"fixed": "fixed", "correct_escalation": "escalated correctly", 
 e = html.escape
 
 
+def long_date(iso: str) -> str:
+    """2026-11-30 -> 30 November 2026."""
+    d = datetime.strptime(iso[:10], "%Y-%m-%d")
+    return f"{d.day} {d.strftime('%B')} {d.year}"
+
+
 def num(x: float | None, d: int = 1) -> str:
     if x is None:
         return "–"
@@ -89,24 +95,9 @@ def trial_summary(today) -> dict:
     so a calendar date alone (say, after a failed dry run) never puts a trial on the page."""
     if str(ROOT / "src") not in sys.path:
         sys.path.insert(0, str(ROOT / "src"))
-    from oncall.live.records import summary
+    from oncall.live.records import registered_start, summary
     start = registered_start(ROOT)
     return summary(today, ROOT) | {"registered": start is not None and today >= start}
-
-
-def registered_start(root: Path):
-    """Day 1 as written in docs/LIVE_TRIAL.md at the committed HEAD ("day 1 is ... (YYYY-MM-DD)"), or None
-    if the file is not committed or states no start date. An uncommitted draft does not count."""
-    import re
-    import subprocess
-    from datetime import date
-    try:
-        r = subprocess.run(["git", "show", "HEAD:docs/LIVE_TRIAL.md"], cwd=root, capture_output=True,
-                           text=True, encoding="utf-8", check=False)
-    except OSError:
-        return None
-    m = re.search(r"day 1 is [^()\n]*\((\d{4}-\d{2}-\d{2})\)", r.stdout) if r.returncode == 0 else None
-    return date.fromisoformat(m.group(1)) if m else None
 
 
 def trial_section(t: dict) -> str:
@@ -151,7 +142,7 @@ def trial_section(t: dict) -> str:
     records_link = f'<a href="{REPO}/tree/main/results/live"><code>results/live/</code></a>'
     plan_link = f'<a href="{REPO}/blob/main/docs/LIVE_TRIAL.md">docs/LIVE_TRIAL.md</a>'
     return (f'<h2 id="trial">Live trial</h2>'
-            f'<p class="muted">The agent is connected to the daily run for a 30-day trial, {e(t["start"])} to {e(t["end"])}: '
+            f'<p class="muted">The agent is connected to the daily run for a 30-day trial, {e(long_date(t["start"]))} to {e(long_date(t["end"]))}: '
             f'{e(day)}. What is counted was fixed in advance in {plan_link}. Counts are read from {records_link} and the run '
             f'history. The retrieval monitor does not run daily, so a search-quality drop alone does not trigger the agent.</p>'
             f'<div class="card scroll" tabindex="0" role="region" aria-label="Live trial counts"><table>'
@@ -271,7 +262,8 @@ def build(d: dict) -> str:
          "sandbox. The leak is fixed and the final evaluation was re-run clean, but tuning and selection were not "
          "repeated. See ", '<a href="#leak">\u201cEvaluation leak found and fixed\u201d</a>', " below."),
         f"One model ({run['model']}) through a third-party gateway. Other models were not measured.",
-        ("The agent is connected to the daily run for a 30-day trial started 7 December 2026. See ",
+        ("The agent is connected to the daily run for a 30-day live trial, " + long_date(trial["start"]) + " to "
+         + long_date(trial["end"]) + ". See ",
          '<a href="#trial">“Live trial”</a>', " below. Before that, live mode was demonstrated once, started by hand.")
         if trial_on else
         "The agent is not connected to the daily run yet. Live mode has been demonstrated once, started by hand.",

@@ -43,6 +43,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      actions: read   # this run's creation time, for its slot day
     outputs:
       go: ${{ steps.plan.outputs.go }}
       record: ${{ steps.plan.outputs.record }}
@@ -58,7 +59,10 @@ jobs:
           DRILL_ARG: ${{ github.event_name == 'workflow_dispatch' && format('--drill={0}', inputs.drill) || '' }}
         run: |
           open=$(gh pr list --state open --limit 200 --json headRefName,labels --jq '[.[] | select((.headRefName | startswith("agent/")) and ([.labels[].name] | index("dry-run") | not))] | length')
-          python3 -m oncall.live.records plan-drill --event "${{ github.event_name }}" --open-agent-prs "$open" \
+          # The slot day comes from when GitHub created the run, not from the clock: a late run of the
+          # previous day's slot stays on that day. A committed docs/LIVE_TRIAL.md is checked too.
+          created=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}" --jq .created_at)
+          python3 -m oncall.live.records plan-drill --created-utc "$created" --event "${{ github.event_name }}" --open-agent-prs "$open" \
             $DRILL_ARG --out plan.json
           python3 -c 'import json; p = json.load(open("plan.json")); print("go=" + str(p["go"]).lower()); print("record=" + str(p["record"]).lower())' >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7

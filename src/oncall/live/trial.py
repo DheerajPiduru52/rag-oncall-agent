@@ -40,10 +40,19 @@ from typing import Any
 
 from oncall.config import REPO_ROOT
 from oncall.live import demo_pr
-from oncall.live.records import records
+from oncall.live.records import load_plan, records
 
 RERUN_WAITS_S = (600, 1800)  # after the 1st and 2nd attempts that end as infra_error
-TRIAL_STARTED = "7 December 2026"
+
+
+def _long(iso: str) -> str:
+    d = datetime.strptime(iso[:10], "%Y-%m-%d")
+    return f"{d.day} {d.strftime('%B')} {d.year}"
+
+
+_PLAN = load_plan()
+TRIAL_STARTED = _long(_PLAN["start"])                                  # "30 November 2026"
+TRIAL_WINDOW = f"{_long(_PLAN['start'])[:-5]} to {_long(_PLAN['end'])}"  # "30 November to 29 December 2026"
 REPO_URL = "https://github.com/DheerajPiduru52/rag-oncall-agent"
 
 
@@ -126,7 +135,7 @@ def public_plan(p: dict[str, Any]) -> dict[str, Any]:
 
 
 def header(p: dict[str, Any], kind_of_post: str) -> str:
-    dry = "**Dry run before the trial, not counted.** " if p["dry_run"] else ""
+    dry = "**Dry run, not counted.** " if p["dry_run"] else ""
     if p["dry_run"]:
         # Before day 1 nothing may say the trial has started.
         what = (f"drill {p['drill']['n']} of 4, a weekly drill: the failure was **injected on purpose** into a copy of the pipeline"
@@ -135,8 +144,8 @@ def header(p: dict[str, Any], kind_of_post: str) -> str:
         run = p.get("pipeline_run_url")
         run_txt = f" ([run]({run}))" if run and p["kind"] == "real" else ""
         return (f"> {dry}**Opened by the on-call agent, awaiting human review.** This is a test of the live-trial "
-                f"wiring on {what}{run_txt}. It is not a real incident. The 30-day live trial is planned to start "
-                f"{TRIAL_STARTED} and has not started. The agent cannot merge, approve or close this {kind_of_post}: "
+                f"wiring on {what}{run_txt}. It is not a real incident, and it is not counted in the 30-day live trial "
+                f"({TRIAL_WINDOW}). The agent cannot merge, approve or close this {kind_of_post}: "
                 f"a human decides.")
     if p["kind"] == "drill":
         n = p["drill"]["n"]
