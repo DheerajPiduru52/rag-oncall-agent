@@ -94,6 +94,14 @@ def test_description_passes_the_scan_and_the_scan_catches_leaks():
     assert demo_pr.privacy_problems("retrieval/ results", forbidden) == []  # not a match inside a word
 
 
+def test_a_fetched_page_url_is_not_query_text_but_the_wording_still_is():
+    forbidden = demo_pr.forbidden_texts()
+    assert not any(q.startswith(("http://", "https://")) for q in forbidden["query text"])
+    url = "https://trafilatura.readthedocs.io/en/latest/index.html"
+    assert demo_pr.privacy_problems(text() + f"\nrobots.txt unreachable for {url}", forbidden) == []
+    assert len(forbidden["query text"]) >= 50
+
+
 def test_the_real_local_username_is_caught_inside_a_path():
     forbidden = demo_pr.forbidden_texts()
     name = Path.home().name

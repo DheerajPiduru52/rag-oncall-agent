@@ -71,7 +71,10 @@ def forbidden_texts(root: Path = REPO_ROOT) -> dict[str, list[str]]:
     from oncall.harness.cases import load_cases
     queries = []
     for f in (root / "src" / "oncall" / "monitor" / "queries.toml", root / "eval" / "hidden_queries.toml"):
-        queries += [s for s in _strings(tomllib.loads(f.read_text(encoding="utf-8"))) if len(s) >= 20]
+        # The query wording only: expected_url values are the public pages the pipeline fetches (listed
+        # in config/pipeline.toml), which an outage report has every reason to name.
+        queries += [s for s in _strings(tomllib.loads(f.read_text(encoding="utf-8")))
+                    if len(s) >= 20 and not re.match(r"https?://", s)]
     local = [str(Path.home()), str(Path(tempfile.gettempdir()))]
     # A username is only a leak inside a path: on GitHub's servers it is "runner", an ordinary word.
     users = {Path.home().name, os.environ.get("USERNAME", ""), os.environ.get("USER", "")}
