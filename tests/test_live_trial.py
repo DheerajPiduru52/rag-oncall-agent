@@ -200,6 +200,15 @@ def test_drill_text_names_the_drill_not_the_case_and_passes_the_privacy_scan():
     assert demo_pr.privacy_problems(trial._title(p, "Agent fix") + "\n" + text, demo_pr.forbidden_texts()) == []
 
 
+def test_pull_request_inputs_carry_the_drill_number_not_the_case():
+    from oncall.live import demo_pr
+    p = {"kind": "drill", "dry_run": True, "date": "2026-11-29", "drill": {"n": 1, "case": "dim-02-dim-bumped-768"}}
+    shown = trial.public_plan(p)
+    assert shown["drill"] == {"n": 1} and p["drill"]["case"] == "dim-02-dim-bumped-768"
+    assert demo_pr.privacy_problems(json.dumps(shown), demo_pr.forbidden_texts()) == []
+    assert '"plan": public_plan(p)' in (REPO_ROOT / "src/oncall/live/trial.py").read_text(encoding="utf-8")
+
+
 def test_real_failure_text_states_the_trial_and_the_trigger_count():
     p = {"kind": "real", "dry_run": False, "date": "2026-12-08", "triggers_so_far": 2,
          "pipeline_run_url": "https://github.com/DheerajPiduru52/rag-oncall-agent/actions/runs/1"}

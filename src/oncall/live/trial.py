@@ -119,6 +119,12 @@ def _triggers_so_far(root: Path) -> int:
     return sum(1 for r in records(root) if r["kind"] == "real")
 
 
+def public_plan(p: dict[str, Any]) -> dict[str, Any]:
+    """The plan as the text renderer sees it: a drill is "drill N", never its case. The publish job reads
+    the case from its own copy of the plan."""
+    return p | ({"drill": {k: v for k, v in p["drill"].items() if k != "case"}} if p.get("drill") else {})
+
+
 def header(p: dict[str, Any], kind_of_post: str) -> str:
     dry = "**Dry run before the trial, not counted.** " if p["dry_run"] else ""
     if p["dry_run"]:
@@ -401,7 +407,7 @@ def cmd_agent(args: argparse.Namespace) -> int:
                       "monitor": tools.tool_get_monitor_score("incident")}
             title = _title(p, "Agent fix")
             patch_text = json.dumps(record["patch"], indent=1) + "\n"
-            inputs_text = pw.clean(json.dumps({"plan": p, "report": report, "before": before, "after": after,
+            inputs_text = pw.clean(json.dumps({"plan": public_plan(p), "report": report, "before": before, "after": after,
                                                "stats": stats}, indent=1, default=str))
             found = pw.problems(title + "\n" + pw.clean(patch_text) + "\n" + inputs_text, full=True)
             if found:
